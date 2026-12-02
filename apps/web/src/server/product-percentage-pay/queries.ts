@@ -3,6 +3,7 @@ import { calculateWholeProductPercentage } from "@/lib/product-percentage-ceil";
 import {canViewProductMoney} from "@/lib/product-financial-access";
 import { Prisma, type PrismaClient, type Role } from "@prisma/client";
 import { MAX_PRODUCT_PERCENTAGE_RATE } from "@/lib/product-percentage-rate-limit";
+import { singleProductPercentagePreview } from "@/lib/single-product-percentage-ui";
 import type { ProductPercentageView, ProductPercentageSectionView } from "@/lib/product-percentage-view";
 import { PERCENTAGE_STAGE_POLICY } from "./stage-policy";
 import { hasAnyRole, MANAGER_ROLES } from "@/lib/roles";
@@ -70,9 +71,24 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       const member=members.find(row=>row.userId===assignee!.userId);
       if(member)member.amount=calculateWholeProductPercentage({kind,unitPrice:product.expectedPrice?.toString()??null,quantity,rate:config?.ratePercent?.toString()??null})?.amount??null;
     }
+    const actualAccrual = ownAccruals?.get(kind) ?? null;
     const ownMember = financeView
       ? members.find(row => row.userId === actor.id && assignee?.userId === actor.id) ?? null
-      : ownAccruals?.get(kind) ?? null;
+      : actualAccrual?.amount != null ? actualAccrual : null;
+    const canSeeInstallationPreview = !financeView && kind === "INSTALLATION" &&
+      product.status !== "DONE" && product.project.currency === "BYN" && actualAccrual === null &&
+      assignee?.userId === actor.id && assignee.active && assignee.eligible && actor.roles.includes("MOUNTER");
+    const ownInstallationPreview = canSeeInstallationPreview
+      ? singleProductPercentagePreview({
+        state: "DRAFT",
+        kind,
+        version: 4,
+        unitPrice: product.expectedPrice?.toString() ?? null,
+        quantity,
+        rate: config?.ratePercent?.toString() ?? null,
+        frozenTotal: null,
+      })
+      : null;
     const amounts = displayCompletion?.shares.map(row => effectivePercentageAmount(row)) ?? [];
     const effectiveTotal = amounts.length && amounts.every(value => value !== null)
       ? amounts.reduce<Prisma.Decimal>((sum, value) => sum.plus(value!), new Prisma.Decimal(0)).toString()
@@ -95,7 +111,7 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       members: financeView ? members : [], revision: config?.revision ?? 0,
       canManage: manager&&product.status!=="DONE",
       canTransfer: false,
-      ownMember, legacyPaidSummary,
+      ownMember, ownInstallationPreview, legacyPaidSummary,
       skippedSnapshot: editableAfterSkip && financeView ? { completedAt: completion.completedAt.toISOString(), reason: completion.reason,
         price: completion.priceSnapshot?.toString() ?? null, ratePercent: completion.ratePercentSnapshot?.toString() ?? null,
         productCurrency: completion.productCurrency,

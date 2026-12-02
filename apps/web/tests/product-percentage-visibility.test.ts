@@ -10,6 +10,62 @@ import { fixtureModel } from "./helpers/visibility-fixture";
 
 type ViewReader = Parameters<typeof getProductPercentageView>[2];
 
+test("открытый монтаж показывает свою сумму по сохранённой ставке и сохраняет приоритет начисления", async () => {
+  const config = { kind: "INSTALLATION", ratePercent: "1.25" as string | null, revision: 1 };
+  const product = {
+    id: "p", projectId: "project", status: "INSTALLATION", quantity: 3, expectedPrice: "1000" as string | null,
+    project: { currency: "BYN" }, noModel: false, files: [], stagePayPools: [], percentageCompletions: [],
+    engineerId: null, engineer: null, assemblerId: null, assembler: null,
+    mounterId: "assigned", mounter: { name: "Назначенный монтажник", active: true, roles: ["MOUNTER"] },
+    percentageConfigs: [config],
+  };
+  const payroll: Parameters<typeof fixtureModel>[0] = [];
+  const db = { task: fixtureModel([]), productPercentageParticipant: fixtureModel([]), product: { findFirst: async () => product },
+    user: fixtureModel([]), payrollEntry: fixtureModel(payroll) } as unknown as ViewReader;
+  const assigned = { id: "assigned", roles: ["MOUNTER"] as const };
+  const outsider = { id: "other", roles: ["MOUNTER"] as const };
+  const view = async (actor: { id: string; roles: readonly ("MOUNTER" | "MANAGER" | "WORKER")[] }) =>
+    (await getProductPercentageView({ id: actor.id, roles: [...actor.roles] }, product.id, db)).sections.INSTALLATION;
+
+  const local = await view(assigned);
+  assert.equal(local.ownInstallationPreview, "38.00");
+  assert.equal(local.ownInstallationPreview, (await view({ id: "manager", roles: ["MANAGER"] })).total);
+  assert.equal(local.ownMember, null);
+  assert.deepEqual(local.members, []);
+  for (const field of ["ratePercent", "currentRatePercent", "price", "unitPrice", "productTotal"] as const) {
+    assert.equal(local[field], null, field);
+  }
+  assert.equal((await view(outsider)).ownInstallationPreview, null);
+  assert.equal((await view({ id: assigned.id, roles: ["WORKER"] })).ownInstallationPreview, null);
+  product.mounter.active = false;
+  assert.equal((await view(assigned)).ownInstallationPreview, null);
+  product.mounter.active = true;
+
+  config.ratePercent = null;
+  assert.equal((await view(assigned)).ownInstallationPreview, null);
+  config.ratePercent = "0";
+  product.expectedPrice = null;
+  assert.equal((await view(assigned)).ownInstallationPreview, "0.00");
+  config.ratePercent = "1.25";
+  assert.equal((await view(assigned)).ownInstallationPreview, null);
+  product.expectedPrice = "1000";
+
+  payroll.push({ userId: assigned.id, user: { name: product.mounter.name }, productId: product.id,
+    projectId: product.projectId, scheme: "PRODUCT_PERCENT_INSTALLATION", amount: "70.00", currency: "RUB", bynAmount: null });
+  assert.equal((await view(assigned)).ownInstallationPreview, null);
+  Object.assign(payroll[0], { currency: "BYN" });
+  assert.equal((await view(assigned)).ownMember?.amount, "70.00");
+  assert.equal((await view(assigned)).ownInstallationPreview, null);
+
+  product.mounterId = outsider.id;
+  product.mounter.name = "Новый монтажник";
+  assert.equal((await view(assigned)).ownMember?.amount, "70.00");
+  assert.equal((await view(outsider)).ownInstallationPreview, "38.00");
+  product.status = "DONE";
+  assert.equal((await view(outsider)).ownInstallationPreview, null);
+  assert.equal((await view(assigned)).ownMember?.amount, "70.00");
+});
+
 test("DONE закрывает поля процента и получателя уже в серверной проекции",async()=>{
  const product={id:"p",status:"DONE",quantity:3,expectedPrice:"1000",project:{currency:"BYN"},noModel:false,files:[],stagePayPools:[],percentageCompletions:[],engineerId:null,engineer:null,assemblerId:null,assembler:null,mounterId:null,mounter:null,percentageConfigs:[]};
  const db={task:{findMany:async()=>[]},productPercentageParticipant:{findMany:async()=>[]},product:{findFirst:async()=>product},user:{findMany:async()=>[]},payrollEntry:{findMany:async()=>[]}} as unknown as ViewReader;
@@ -121,6 +177,17 @@ const { SinglePercentageRow } = customRequire("../src/app/(app)/products/[id]/pr
 function sectionFixture(overrides: Partial<ProductPercentageSectionView> = {}): ProductPercentageSectionView {
   return { kind: "ASSEMBLY", state: "DRAFT", hasConfiguration: true, ratePercent: "4", currentRatePercent: "4", price: "1000.00", unitPrice: "1000.00", quantity: 3, calculationVersion: 4, productCurrency: "BYN", payrollCurrency: null, total: "120.00", members: [{ userId: "worker1", name: "Сборщик", shareUnits: 1000000, amount: "120.00" }], revision: 1, canManage: false, canTransfer: false, ownMember: { userId: "worker1", name: "Сборщик", amount: "120.00" }, legacyPaidSummary: null, skippedSnapshot: null, transferCandidates: [], assignee: { userId: "worker1", name: "Сборщик", active: true, eligible: true }, ...overrides };
 }
+test("сумма открытого монтажа выведена в прежней строке «Оплата»", () => {
+  const fieldHtml = renderToStaticMarkup(React.createElement(SinglePercentageRow, {
+    productId: "p", kind: "INSTALLATION", canManage: false, canViewAll: false, candidates: [],
+    section: sectionFixture({ kind: "INSTALLATION", ratePercent: null, currentRatePercent: null,
+      price: null, unitPrice: null, productTotal: null, total: null, members: [], ownMember: null,
+      ownInstallationPreview: "38.00", assignee: { userId: "mounter", name: "Монтажник", active: true, eligible: true } }),
+  }));
+  assert.match(fieldHtml, /Оплата:/);
+  assert.match(fieldHtml, /38(?:\s|&nbsp;)*BYN/);
+  assert.doesNotMatch(fieldHtml, /Расчётная сумма|Процент, %|<input/);
+});
 test("поле видит строки без %, менеджер видит карточки и подсветку null", () => {
   const fieldHtml = renderToStaticMarkup(React.createElement(SinglePercentageRow, { productId: "p", kind: "ASSEMBLY", section: { ...sectionFixture(), ratePercent: null, currentRatePercent: null, price: null, unitPrice: null, productTotal: null }, canManage: false, canViewAll: false, candidates: [] }));
   assert.match(fieldHtml, /Сборщик:/);

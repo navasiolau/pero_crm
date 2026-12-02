@@ -77,16 +77,17 @@ export function SinglePercentageRow({productId,kind,section,canManage,canViewAll
   const showSum=section.state==="DRAFT"||displaySum!==null||rateMissing;
   if (!canViewAll) {
     const recipient = section.ownMember;
+    const amount = recipient?.amount ?? section.ownInstallationPreview ?? null;
     const assignedName = section.assignee?.name ?? "Не назначен";
     return (
       <section aria-label={`${label}: процентная оплата`} data-single-percentage-kind={kind} className="min-w-0">
         <p className="min-w-0 break-words text-sm">
           <span className="font-medium">{label}:</span> <span>{assignedName}</span>{" "}
-          {recipient && recipient.amount !== null && (
+          {amount !== null && (
             <span className="ml-2">
-              {recipient.userId !== section.assignee?.userId && <>· {recipient.name} </>}
+              {recipient && recipient.userId !== section.assignee?.userId && <>· {recipient.name} </>}
               <span className="text-muted-foreground">Оплата:</span>{" "}
-              <span className="font-semibold text-primary tabular-nums">{formatAmount(recipient.amount, "BYN")}</span>
+              <span className="font-semibold text-primary tabular-nums">{formatAmount(amount, "BYN")}</span>
             </span>
           )}
         </p>
