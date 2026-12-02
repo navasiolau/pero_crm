@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
-import { Prisma, type ProductPercentageKind } from "@prisma/client";
+import type { Prisma, ProductPercentageKind } from "@prisma/client";
 import { createPostgresFixture, rejectedSql, type PostgresRows } from "./postgres.fixture";
 import { NO_ASSIGNEE_COMPLETION_REASON } from "../../src/server/product-percentage-pay/skip-reason";
 
@@ -201,10 +201,8 @@ test("percentage/adjustments-immutable-cas-replay-and-native-constraints", async
       assert.equal(saved.amount.toFixed(2), step.totals[index]); assert.equal(saved.delta.toFixed(2), step.deltas[index]); assert.equal(notices.length, 1);
       const employee = c.recipients[index], view = await views.getProductPercentageView({ id: employee.id, roles: employee.roles }, product.id, tx);
       const managerView = await views.getProductPercentageView(c.actor, product.id, tx);
-      for (const total of [view.sections[kind].total, managerView.sections[kind].total]) {
-        assert.notEqual(total, null); assert.ok(new Prisma.Decimal(total!).eq(step.totals[index]));
-        assert.equal(total, step.dtoTotals[index]);
-      }
+      assert.equal(view.sections[kind].total, step.totals[index]);
+      assert.equal(managerView.sections[kind].total, step.dtoTotals[index]);
       assert.equal((await tx.payrollEntry.aggregate({ where: { productId: product.id, userId: employee.id }, _sum: { amount: true } }))._sum.amount!.toFixed(2), step.totals[index]);
     }
     assert.equal((await finance.getProjectEconomics(c.project.id, tx))!.payrollTotal, step.total);
