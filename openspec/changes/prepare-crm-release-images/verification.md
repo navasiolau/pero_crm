@@ -23,3 +23,11 @@
 - В первой попытке [CI №478](https://github.com/navasiolau/pero_crm/actions/runs/46934821824) Linux deploy-suite, native и renderer проверки прошли. CI остановил jobs публикации после отказа двух браузерных тестов, восстановления прокрутки канбана и отображения имён файлов изделия. Те же проверки прошли на staging для того же SHA. При локальном повторе обоих файлов прошли все 5 тестов. Повторный выпуск сохраняет код №277 и проверки CI.
 - На повторной staging-проверке [CI №479](https://github.com/navasiolau/pero_crm/actions/runs/46935246439) обе группы браузерных тестов прошли. Процесс renderer smoke завершился с кодом 1 на этапе `container-start`. Jobs публикации пропущены.
 - В [CI №480](https://github.com/navasiolau/pero_crm/actions/runs/46940637776) обе группы браузерных тестов и smoke рендерера прошли. Передача проверенного renderer OCI в служебный GHCR завершилась `CI registry command failed`, поэтому CI пропустил jobs публикации.
+
+## Повторная приёмка staging
+
+- После восстановления GitHub Actions [CI №481](https://github.com/navasiolau/pero_crm/actions/runs/46948499186) прошёл 7 из 7 проверок для `e1b4f3b13a1df15de55dfb27fc9fdbc5bb12ce26`.
+- После публикации запущен штатный entrypoint staging через W07. Наблюдались `preparing-web`, `preparing-renderer`, `ready`, `activating` и `deployed`. Пара развернулась в **22:19:23 МСК**. Внешний HTTPS health и login вернули 200, подтверждены прежние том и время старта БД, cron и W07.
+- Web `sha256:89e292b5c45f6576ab8d64586a38c62687a6c3edad43e3f5068fa86dc97ba972`. Renderer `sha256:6204a66c92b4f0f7a391f3d38a0b9cf7a7ab5ff34df3cf9787756d1e72bd9912`. Оба digest совпали с пакетом CI. Хеш установленного watcher совпал с исходником принятого SHA.
+- `main` переведён fast-forward на принятый `e1b4f3b1`. Refs `main` и `staging` совпадают.
+- На 22:26 МСК для `e1b4f3b1` в `main` GitHub API не показал workflow run или check suite. В 22:25 GitHub подтвердил потерю части событий push и рекомендовал отправить новый коммит. Повторён штатный выпуск с этой записью о приёмке, тем же helper и теми же проверками. [Инцидент](https://www.githubstatus.com/incidents/121bhnw0ptrb)
