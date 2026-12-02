@@ -17,7 +17,7 @@ failure, skipped или cancelled блокируют новый moving tag. Об
 
 ## Opt-in КП: автоматическая пара образов
 
-До сквозной приёмки `PERO_KP_ENABLED=0`, новый профиль выключен. Для согласованного включения устанавливаются принятый `watch-crm.py` и отдельный `docker-compose.kp.yml`, сохраняется существующий стандартный override и задаётся приватный renderer secret. W07 controller/entrypoint, locks и расписания остаются прежними. Recovery installer для старого однократного снятия pin не является обновлением действующего helper.
+До сквозной приёмки `PERO_KP_ENABLED=0`, новый профиль выключен. Для согласованного включения устанавливаются принятый `watch-crm.py` и отдельный `docker-compose.kp.yml`, сохраняется существующий стандартный override и задаётся приватный renderer secret. W07 controller/entrypoint, locks и расписания сохраняются.
 
 CI сначала испытывает отдельный Linux141 renderer OCI без сети/БД, затем строит web с label `pero.kp.renderer-index` равным этому digest. Выпускные теги обоих назначаются только после всех gates, без rebuild; labels protocol1/revision/run/attempt/source/font/template связывают их с одним выпуском. Artifact `kp-release-*` содержит аудируемый packet с immutable refs и рецептом воспроизведения.
 
@@ -35,7 +35,7 @@ CI сначала испытывает отдельный Linux141 renderer OCI 
 
 Для cleanup используется штатный `GITHUB_TOKEN` с `packages: write` и `actions: read`. Repository должен иметь admin role к этим пакетам; GitHub предоставляет её по умолчанию пакетам, опубликованным данным workflow. Текущий статус Container registry billing и механика удаления описаны в [GitHub Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages#free-use-of-github-packages) и [Deleting and restoring a package](https://docs.github.com/en/packages/learn-github-packages/deleting-and-restoring-a-package). Новых PAT/secrets не требуется. Старые Actions artifacts эта автоматизация не удаляет.
 
-В выключенном режиме watcher выполняет прежний путь. Во включённом он обнаруживает новый web по branch tag, получает renderer только по связанному digest, проверяет совместимость обоих и повторно проверяет конфигурацию, контейнеры, discovery tag и DB ID/mounts. Обновление двух сервисов выполняется через собственный временный compose override с `repository@sha256`, `--no-deps --no-build --pull never`. Стандартные файлы не переписываются, proxy/DB не перезапускаются. Частичная публикация не меняет running services.
+В выключенном режиме watcher подготавливает только web. При включённом профиле он получает renderer по digest, указанному в web, проверяет совместимость пары и повторно сверяет конфигурацию, контейнеры, discovery tag и DB ID/mounts. Compose получает точные `repository@sha256` и флаги `--no-deps --no-build --pull never`. Частичная публикация оставляет работающую пару в обычном режиме.
 
 Ошибка запуска/здоровья приводит к image-only rollback обоих на сохранённые локальные IDs и проверке старой пары. При первой активации удаляется только новый private renderer без постоянных mounts. На rollback резервируется45 секунд сверх прежнего15-секундного postcheck внутри общего200-секундного deadline; внешний W07 timeout не меняется. Неизвестный drift останавливает работу, а не исправляется. Проверки SQL/данных и миграций не подменяются проверкой container/mounts. Постоянных image pins и ручного режима последующих обычных релизов этот путь не вводит.
 
@@ -51,9 +51,9 @@ Caddyfile                    # deploy/Caddyfile.lxc
 watch-crm.py                  # deploy/watch-crm.py
 ```
 
-Сервер использует Python 3.10+ и Docker Compose v2; сторонние Python-библиотеки
-не нужны. Доступ к приватному GHCR уже должен быть настроен для пользователя
-cron (read:packages). Исходники приложения на сервере не нужны.
+Сервер использует Python 3.10+, Docker Compose v2, Docker Buildx и GNU `timeout`.
+Buildx получает метаданные discovery tag через существующий доступ cron к GHCR
+(`read:packages`). [Справка Docker](https://docs.docker.com/reference/cli/docker/buildx/imagetools/inspect/)
 
 Production entrypoint `watch-prod.sh` выполняет:
 
@@ -84,18 +84,22 @@ healthcheck web, labels project/service/working_dir контейнеров и mo
 Старый `image: sha256:…` или `pull_policy: never` в override запрещают запуск;
 watcher сам их не исправляет. Отсутствующий или остановленный контейнер не запускается.
 
-Внутренний flock исключает параллельные watcher одной среды. После успешного
-`pull web` сравниваются ID скачанного образа и **фактически работающего** `web`.
-Если ID совпадает и web здоров, возвращается `unchanged`. Иначе выполняется только
-`up -d --no-deps --no-build --pull never web`. Проверяется точный image ID,
-здоровье ожидается до 180 секунд; Docker-команды также ограничены временем.
-При ошибке pull команда up не выполняется.
+Каждые пять минут watcher сверяет GHCR digest и полный SHA. При неполном кэше
+он передаёт deploy flock отдельному процессу. Этот процесс скачивает недостающее
+по immutable digest с пределом 10 минут на каждый образ. При обрыве следующий
+проход использует уже проверенный кэш. На staging проверка active marker W07
+во время скачивания останавливает всю группу CLI при начале refresh. После
+refresh подготовка продолжится в очередном слоте расписания.
 
-Общий deadline — 200 секунд от начала запуска, включая команды и проверки:
-последние 15 секунд зарезервированы для проверки БД, каждая команда оставляет
-до 5 секунд на завершение своего процесса и потомков. Это укладывается во внешний
-W07 timeout 240 секунд. При timeout на Linux уничтожается вся process group CLI,
-затем ограниченно ожидается её завершение; внешний W07 timeout не меняется.
+Готовый выпуск вызывает штатный entrypoint. Staging проходит существующий W07
+и заново проверяет тег, кэш, Compose и БД. Совпадающие здоровые контейнеры дают
+`unchanged`. При переключении контейнеры получают неизменяемые ссылки из кэша.
+Локальный branch tag web сверяется с работающим образом после health-проверки,
+чтобы W07 продолжал запускать именно текущий web при refresh.
+
+Бюджет переключения — 200 секунд. Последние 15 секунд зарезервированы для
+postcheck БД, ещё 45 секунд зарезервированы для восстановления пары. Команда
+оставляет до 5 секунд на завершение process group. Внешний timeout W07 — 240 секунд.
 
 ID и весь список mounts БД сравниваются до/после обновления и при ошибке up/health.
 Watcher не выполняет SQL, `exec` в БД, seed/reset/restore/down или удаление томов.
@@ -117,8 +121,8 @@ init и сверку грантов под отдельным миграторо
 Неизменность DB container/mounts доказывает сохранность подключения к хранилищу,
 а поведение миграций подтверждается отдельной приёмкой.
 
-Watcher пишет одну JSON-строку: `status` (`deployed`, `unchanged`, `busy`, `error`),
-идентификаторы образа/контейнеров, известную revision и фиксированный код ошибки.
+Watcher пишет JSON с результатом (`deployed`, `unchanged`, `preparation-scheduled`,
+`deferred`, `busy`, `error`), идентификаторами образов и контейнеров, известным SHA и кодом ошибки.
 Окружение, сырой compose config, Docker stderr и healthcheck output не выводятся.
 У старого опубликованного образа revision может отсутствовать; это не заменяется
 предположением о SHA. Ошибка возвращает exit code 1.
@@ -128,6 +132,28 @@ W07 перехватывает stdout, поэтому тот же результ
 в `/var/log/pero-crm-deploy.jsonl` (история). Каталог состояния принадлежит root
 с mode 700, оба файла — root с mode 600; подмена типом/владельцем/небезопасными правами
 вызывает отказ. Watcher не удаляет и не ротирует существующие журналы.
+
+Для наблюдения оператор читает `/var/lib/pero-crm-deploy/deployment.json`
+с правами root. В нём есть `currentRevision`, `targetRevision`, оба известных
+digest, `phase`, `reason` и `nextAttemptAt` в UTC. `ready` означает готовый кэш,
+`retry` указывает причину и следующий пятиминутный слот. `deployed` означает,
+что watcher подтвердил целевой образ или пару и здоровье. Во время активного W07
+внешний wrapper может пропустить проход. После завершения W07 достаточно дождаться
+штатного слота.
+
+## Замена установленного watcher
+
+`install-crm-watcher.py --replace-installed --manifest ... --candidate ...`
+проверяет release SHA и SHA256 кандидата, исходные хеши helper и защищённых
+файлов, текущее расписание, running revision, DB ID/StartedAt/mounts.
+Manifest дополнительно содержит `paired`, `runningRevision`, `dbStartedAt`.
+В `before` входят helper, cron, entrypoint, используемые Compose-файлы,
+а на staging также внутренний entrypoint W07 и его metadata.
+Installer под действующими блокировками атомарно заменяет helper, сохраняет его
+предыдущую копию и receipt и проверяет контейнеры и защищённые файлы после записи.
+При `replacement-unknown` оператор сверяет установленный SHA и receipt перед повтором.
+Успешная установка подтверждает замену helper. Фактический выпуск принимается
+по OCI digest работающих контейнеров и HTTPS health после штатного CI.
 
 ## Восстановление автодеплоя после security pin
 

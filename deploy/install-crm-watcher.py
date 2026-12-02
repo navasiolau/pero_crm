@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Однократное восстановление watcher по точному reviewed manifest; без SQL."""
+"""Восстановление или замена watcher по точному reviewed manifest; без SQL."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import hashlib
@@ -112,7 +112,7 @@ def activate_cron(cron, new_cron, mode, journal, receipt, write=atomic, read=rea
         raise ActivationUnknown(details) from None
 
 
-def install(manifest, candidate):
+def installation_inputs(manifest, candidate):
     host = socket.gethostname()
     require(os.geteuid() == 0 and host in ("crm", "crm-staging") and host == manifest["hostname"], "target mismatch")
     require(re.fullmatch(r"[a-z0-9-]{8,80}", manifest["runId"]) is not None, "invalid run id")
@@ -121,6 +121,11 @@ def install(manifest, candidate):
     require(stack.resolve() == stack and stack.is_dir(), "unexpected stack path")
     helper, _ = read_safe(candidate)
     require(sha(helper) == manifest["helperSha256"], "helper checksum mismatch")
+    return host, stack, helper
+
+
+def install(manifest, candidate):
+    host, stack, helper = installation_inputs(manifest, candidate)
     cron = Path("/etc/cron.d/watch-deploy")
     override = stack / "docker-compose.override.yml"
     entrypoint = stack / ("watch-prod.sh" if host == "crm" else "watch-staging.sh")
@@ -186,13 +191,102 @@ def install(manifest, candidate):
         return {"status": "activated", "hostname": host, "journal": str(journal), "helperSha256": sha(helper), "cronSha256": sha(new_cron)}
 
 
+def check_schedule(data, entrypoint):
+    rows = [line.split() for line in data.decode("utf-8").splitlines() if not line.lstrip().startswith("#")]
+    matches = [row for row in rows if str(entrypoint) in row]
+    require(len(matches) == 1 and matches[0][:7] == ["*/5", "*", "*", "*", "*", "root", str(entrypoint)],
+            "unexpected active watcher schedule")
+
+
+def replacement_snapshot(manifest, host, stack):
+    current = {}
+    services = ("db", "web", "kp-renderer") if manifest["paired"] else ("db", "web")
+    for service in services:
+        row = docker_inspect(f"{host}-{service}-1")
+        labels = row.get("Config", {}).get("Labels") or {}
+        require(row["Name"] == f"/{host}-{service}-1"
+                and labels.get("com.docker.compose.project") == host
+                and labels.get("com.docker.compose.service") == service
+                and labels.get("com.docker.compose.project.working_dir") == str(stack)
+                and row["State"]["Running"] and row["State"].get("Health", {}).get("Status") == "healthy",
+                "container guard mismatch: " + service)
+        if service == "db":
+            require(row["Id"] == manifest["dbContainerId"] and row["Mounts"] == manifest["dbMounts"]
+                    and row["State"]["StartedAt"] == manifest["dbStartedAt"], "database container identity drift")
+        else:
+            require(labels.get("org.opencontainers.image.revision") == manifest["runningRevision"],
+                    "running revision drift: " + service)
+        current[service] = (row["Id"], row["Image"], row["State"]["StartedAt"], row["Mounts"])
+    return current
+
+
+def replace_installed(manifest, candidate):
+    host, stack, helper = installation_inputs(manifest, candidate)
+    require(isinstance(manifest["paired"], bool)
+            and re.fullmatch(r"[a-f0-9]{40}", manifest["runningRevision"]), "invalid runtime baseline")
+    compile(helper, "watch-crm.py", "exec")
+    refresh = Path("/var/lib/pero-staging-refresh")
+    cron = Path("/etc/cron.d/watch-deploy")
+    entrypoint = stack / ("watch-prod.sh" if host == "crm" else "watch-staging.sh")
+    helper_path = stack / "watch-crm.py"
+    protected = [cron, entrypoint, stack / "docker-compose.yml", stack / "docker-compose.override.yml"]
+    if manifest["paired"]:
+        protected.append(stack / "docker-compose.kp.yml")
+    if host == "crm-staging":
+        protected.extend([refresh / "watcher.original.sh", refresh / "watcher.json"])
+
+    def protected_hashes():
+        return {str(path): sha(read_safe(path)[0]) for path in protected}
+
+    with ExitStack() as locks:
+        if host == "crm-staging":
+            locks.enter_context(locked(refresh / "workflow.lock"))
+            try:
+                marker = json.loads(read_safe(refresh / "active.json")[0])
+            except FileNotFoundError:
+                marker = {"owner": "pero-staging-refresh-v1", "runId": None}
+            require(marker.get("owner") == "pero-staging-refresh-v1" and "runId" in marker
+                    and marker["runId"] is None, "refresh active or unowned")
+            metadata = json.loads(read_safe(refresh / "watcher.json")[0])
+            inner = read_safe(refresh / "watcher.original.sh")[0]
+            require(metadata.get("owner") == "pero-staging-refresh-v1" and metadata.get("sha256") == sha(inner)
+                    and str(helper_path).encode() in inner, "W07 ownership mismatch")
+        locks.enter_context(locked(Path(f"/run/lock/pero-{host}-deploy.lock")))
+        original, mode = read_safe(helper_path)
+        before = protected_hashes()
+        require({**before, str(helper_path): sha(original)} == manifest["before"] and mode == 0o700,
+                "live file drift")
+        check_schedule(read_safe(cron)[0], entrypoint)
+        containers = replacement_snapshot(manifest, host, stack)
+        journal = Path("/var/lib") / ("pero-crm-watcher-rollout-" + manifest["runId"])
+        journal.mkdir(mode=0o700)
+        receipt = {"status": "install-intent", "hostname": host, "journal": str(journal),
+                   "validatedRevision": manifest["validatedRevision"], "helperSha256": sha(helper),
+                   "previousHelperSha256": sha(original), "database": manifest["dbContainerId"]}
+        atomic(journal / "watch-crm.py.before", original, 0o600)
+        atomic(journal / "receipt.json", (json.dumps(receipt) + "\n").encode(), 0o600)
+        try:
+            atomic(helper_path, helper, mode)
+            require(read_safe(helper_path) == (helper, mode), "helper readback mismatch")
+            require(protected_hashes() == before and replacement_snapshot(manifest, host, stack) == containers,
+                    "runtime changed during helper replacement")
+            receipt.update(status="installed", protectedFilesUnchanged=True, containersUnchanged=True)
+            atomic(journal / "receipt.json", (json.dumps(receipt) + "\n").encode(), 0o600)
+        except Exception:
+            raise ActivationUnknown({**receipt, "status": "replacement-unknown",
+                                     "reason": "inspect installed helper and receipt before any retry"}) from None
+        return receipt
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--candidate", required=True)
+    parser.add_argument("--replace-installed", action="store_true")
     arguments = parser.parse_args()
     try:
-        print(json.dumps(install(json.loads(read_safe(arguments.manifest)[0]), arguments.candidate)))
+        operation = replace_installed if arguments.replace_installed else install
+        print(json.dumps(operation(json.loads(read_safe(arguments.manifest)[0]), arguments.candidate)))
     except ActivationUnknown as error:
         print(json.dumps(error.details))
         raise SystemExit(2)

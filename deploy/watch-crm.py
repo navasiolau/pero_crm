@@ -30,6 +30,11 @@ WEB_REPOSITORY = "ghcr.io/navasiolau/pero_crm"
 WATCH_PIN_VARIABLES = {"CRM_WATCH_WEB_IMAGE", "CRM_WATCH_KP_IMAGE", "CRM_WATCH_SKIP_MIGRATION"}
 MIN_IMAGE_FREE_BYTES = 3 * 1024 ** 3
 MAX_IMAGE_REMOVALS = 20
+SWITCH_SECONDS = 200
+PULL_SECONDS = 600
+WATCH_INTERVAL_SECONDS = 300
+REFRESH_ROOT = Path("/var/lib/pero-staging-refresh")
+READY_ONLY_ENV = "PERO_CRM_WATCH_READY_ONLY"
 
 
 class WatchError(RuntimeError):
@@ -63,6 +68,27 @@ def target_for(hostname: str, directory: str) -> Target:
     tag = {"crm": "main", "crm-staging": "staging"}.get(hostname)
     require(tag is not None and directory == f"/opt/{hostname}", "target-mismatch")
     return Target(hostname, directory, f"ghcr.io/navasiolau/pero_crm:{tag}")
+
+
+@dataclass(frozen=True)
+class RegistryRelease:
+    digest: str
+    revision: str
+
+    @property
+    def web_ref(self) -> str:
+        return f"{WEB_REPOSITORY}@{self.digest}"
+
+
+@dataclass(frozen=True)
+class CachedRelease:
+    web: dict | None
+    renderer_ref: str | None = None
+    renderer: dict | None = None
+
+    @property
+    def ready(self) -> bool:
+        return self.web is not None and (self.renderer_ref is None or self.renderer is not None)
 
 
 def check_config(config: dict, target: Target) -> None:
@@ -459,18 +485,127 @@ def retention_for(runtime, target, context, current_images):
     return ImageRetention(runtime, target, context, current_images) if getattr(runtime, "supports_image_retention", False) else None
 
 
-def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dict,
-               context: dict, health_timeout: float, poll_interval: float) -> dict:
-    """Один lock, immutable images и image-only rollback; БД только перечитывается."""
-    runtime.reserve_pair_rollback()
-    migrate = migration_enabled(config, target)
-    renderer = runtime.inspect_optional_container(target, "kp-renderer")
+def observe_release(runtime, target: Target, context: dict) -> RegistryRelease:
+    release = runtime.remote_release(target)
+    if (context.get("target_web_digest"), context.get("target_revision")) != (release.digest, release.revision):
+        context.update(target_web_digest=release.digest, target_revision=release.revision, target_renderer_digest=None)
+    return release
+
+
+def require_current_release(runtime, target: Target, context: dict, release: RegistryRelease) -> None:
+    require(observe_release(runtime, target, context) == release, "registry-release-superseded")
+
+
+def cached_release(runtime, release: RegistryRelease, paired: bool, context: dict) -> CachedRelease:
+    web = runtime.cached_image(release.web_ref)
+    if web is None:
+        return CachedRelease(None)
+    require(immutable_ref(web, WEB_REPOSITORY) == release.web_ref
+            and image_identity(web)[1] == release.revision, "web-release-binding")
+    if not paired:
+        return CachedRelease(web)
+    reference = kp_binding(web)["kp-renderer"]
+    context["target_renderer_digest"] = reference.rsplit("@", 1)[1]
+    renderer = runtime.cached_image(reference)
     if renderer is not None:
-        check_renderer_container(renderer, target, config)
-        require(health_status(renderer) == "healthy", "kp-current-renderer-unhealthy")
-        # Не исправляем неизвестную уже смешанную пару без разбора причины.
-        kp_binding(runtime.inspect_image_ref(web["Image"]), runtime.inspect_image_ref(renderer["Image"]))
-    require(health_status(web) == "healthy", "kp-current-web-unhealthy")
+        kp_binding(web, renderer)
+    return CachedRelease(web, reference, renderer)
+
+
+def record_deployment(runtime, context: dict, phase: str, reason: str | None = None) -> None:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    next_tick = (int(now.timestamp()) // WATCH_INTERVAL_SECONDS + 1) * WATCH_INTERVAL_SECONDS
+    runtime.record_deployment({
+        "at": now.isoformat(),
+        "project": context["project"],
+        "phase": phase,
+        "currentRevision": context.get("current_revision"),
+        "targetRevision": context.get("target_revision"),
+        "targetWebDigest": context.get("target_web_digest"),
+        "targetRendererDigest": context.get("target_renderer_digest"),
+        "reason": reason,
+        "nextAttemptAt": (datetime.datetime.fromtimestamp(next_tick, datetime.timezone.utc).isoformat()
+                          if phase != "deployed" else None),
+    })
+
+
+def report_retry(runtime, context: dict, reason: str) -> None:
+    if context.get("switch_started") and context.get("rollback") != "healthy":
+        context["current_revision"] = None
+    record_deployment(runtime, context, "retry", reason)
+
+
+def snapshot_target(runtime, target: Target, context: dict) -> tuple:
+    config = runtime.compose_config(target)
+    check_config(config, target)
+    migrate = migration_enabled(config, target)
+    db_before = database_snapshot(runtime.inspect_container(target, "db"), target, config)
+    web = runtime.inspect_container(target, "web")
+    check_container(web, target, "web")
+    current_image = runtime.inspect_image_ref(web["Image"])
+    current_id, revision = image_identity(current_image)
+    require(current_id == web["Image"], "web-image-mismatch")
+    context.update(image=current_id, web=web["Id"], health=health_status(web), database=db_before[0],
+                   current_revision=revision)
+    renderer = None
+    if kp_enabled(config):
+        require(health_status(web) == "healthy", "kp-current-web-unhealthy")
+        renderer = runtime.inspect_optional_container(target, "kp-renderer")
+        if renderer is not None:
+            check_renderer_container(renderer, target, config)
+            require(health_status(renderer) == "healthy", "kp-current-renderer-unhealthy")
+            kp_binding(current_image, runtime.inspect_image_ref(renderer["Image"]))
+    return config, migrate, db_before, web, renderer
+
+
+def prepare_images(runtime, target: Target) -> bool:
+    context = {"project": target.project}
+    try:
+        runtime.start_deadline(60)
+        runtime.require_refresh_idle(target)
+        config, _, db_before, _, _ = snapshot_target(runtime, target, context)
+        release = observe_release(runtime, target, context)
+        paired = kp_enabled(config)
+        cached = cached_release(runtime, release, paired, context)
+        if cached.web is None:
+            record_deployment(runtime, context, "preparing-web")
+            runtime.prepare_image(target, release.web_ref, "web-pull")
+            runtime.start_deadline(60)
+            require_current_release(runtime, target, context, release)
+            cached = cached_release(runtime, release, paired, context)
+            require(cached.web is not None, "web-cache-missing")
+        if cached.renderer_ref is not None and cached.renderer is None:
+            record_deployment(runtime, context, "preparing-renderer")
+            runtime.prepare_image(target, cached.renderer_ref, "kp-renderer-pull")
+            runtime.start_deadline(60)
+            cached = cached_release(runtime, release, paired, context)
+        runtime.require_refresh_idle(target)
+        require(cached.ready, "release-cache-missing")
+        require(runtime.compose_config(target) == config, "compose-drift")
+        require(database_snapshot(runtime.inspect_container(target, "db"), target, config) == db_before, "database-drift")
+        require_current_release(runtime, target, context, release)
+        runtime.require_refresh_idle(target)
+        record_deployment(runtime, context, "ready")
+        return True
+    except Exception as error:
+        report_retry(runtime, context, error.code if isinstance(error, WatchError) else "preparation-failed")
+        return False
+
+
+def verify_switch(runtime, target: Target, context: dict, release: RegistryRelease, desired: CachedRelease,
+                  previous_web: str) -> None:
+    actual = cached_release(runtime, release, desired.renderer_ref is not None, context)
+    require(actual.ready and image_identity(actual.web) == image_identity(desired.web)
+            and (desired.renderer is None or image_identity(actual.renderer) == image_identity(desired.renderer)),
+            "release-cache-drift")
+    require(image_identity(runtime.inspect_image(target))[0] in (previous_web, desired.web["Id"]), "image-tag-drift")
+    require_current_release(runtime, target, context, release)
+
+
+def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dict, renderer: dict | None,
+               migrate: bool, release: RegistryRelease, cached: CachedRelease, context: dict,
+               retention, health_timeout: float, poll_interval: float) -> dict:
+    """Один lock, immutable images и image-only rollback; БД только перечитывается."""
     old_ids = {"web": web["Image"], "kp-renderer": renderer["Image"] if renderer else None}
     before_containers = {"web": (web["Id"], web["Image"]),
                          "kp-renderer": (renderer["Id"], renderer["Image"]) if renderer else None}
@@ -507,16 +642,8 @@ def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dic
             runtime.sleep(min(poll_interval, max(0, deadline - runtime.monotonic())))
 
     changed = False
-    retention = retention_for(runtime, target, context, old_ids)
     try:
-        if retention:
-            retention.preflight()
-        runtime.pull(target)  # Branch tag нужен только для обнаружения нового web.
-        desired_web = runtime.inspect_image(target)
-        binding = kp_binding(desired_web)
-        runtime.pull_image_ref(binding["kp-renderer"])
-        desired_renderer = runtime.inspect_image_ref(binding["kp-renderer"])
-        binding = kp_binding(desired_web, desired_renderer)
+        binding = kp_binding(cached.web, cached.renderer)
         desired_ids = {"web": binding["web_id"], "kp-renderer": binding["renderer_id"]}
         context.update(image=binding["web_id"], revision=binding["revision"], renderer=binding["renderer_id"],
                        web_ref=binding["web"], renderer_ref=binding["kp-renderer"])
@@ -527,21 +654,23 @@ def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dic
                   "revision": binding["revision"], "web_ref": binding["web"], "renderer_ref": binding["kp-renderer"], "database": db_before[0]}
         if old_ids == desired_ids and not (migrate and migration_cutover_needed(web, config)):
             wait_healthy(desired_ids, health_timeout)
+            database_check()
+            runtime.align_web_tag(target, binding["web"], binding["web_id"])
             unchanged = {**result, "status": "unchanged", "web": web["Id"], "health": "healthy"}
             return retention.finish(unchanged) if retention else unchanged
-        # Повторно проверяем discovery tag и оба уже загруженных immutable image IDs.
-        require(image_identity(runtime.inspect_image(target))[0] == binding["web_id"], "image-tag-drift")
-        require(image_identity(runtime.inspect_image_ref(binding["kp-renderer"]))[0] == binding["renderer_id"], "kp-renderer-drift")
+        verify_switch(runtime, target, context, release, cached, old_ids["web"])
         require(runtime.compose_config(target) == config, "compose-drift")
         if migrate:
-            require(migration_image(runtime, desired_web, old_ids["web"]) == binding["web"], "migration-image-drift")
+            require(migration_image(runtime, cached.web, old_ids["web"]) == binding["web"], "migration-image-drift")
             runtime.migrate_web(target, config, db_before, binding["web"], binding["web_id"])
             context["migration"] = result["migration"] = "applied"
-            database_check()
+            verify_switch(runtime, target, context, release, cached, old_ids["web"])
             require(runtime.compose_config(target) == config, "compose-drift")
-            if target.project == "crm":
-                containers_check()
+        database_check()
+        if not migrate or target.project == "crm":
+            containers_check()
         changed = True
+        context["switch_started"] = True
         references = {"web": binding["web"], "kp-renderer": binding["kp-renderer"]}
         if migrate:
             runtime.up_stable_pin(target, references, config)
@@ -549,6 +678,8 @@ def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dic
             runtime.up_pair(target, references)
         deployed = wait_healthy(desired_ids, health_timeout)
         require(runtime.compose_config(target) == config, "compose-drift")
+        database_check()
+        runtime.align_web_tag(target, binding["web"], binding["web_id"], old_ids["web"])
         completed = {**result, "status": "deployed", "health": "healthy", "web": deployed["web"]["Id"]}
         return retention.finish(completed) if retention else completed
     except Exception:
@@ -576,6 +707,7 @@ def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dic
                 if old_ids["kp-renderer"] is None:
                     runtime.remove_created_renderer(target, desired_ids["kp-renderer"], config)
                 restored = wait_healthy(old_ids, min(30, health_timeout))
+                runtime.align_web_tag(target, old_ids["web"], old_ids["web"], desired_ids["web"])
                 context["rollback"] = "healthy"
                 context.update(image=old_ids["web"], renderer=old_ids["kp-renderer"], web=restored["web"]["Id"])
             except Exception:
@@ -587,14 +719,12 @@ def watch_pair(runtime, target: Target, config: dict, db_before: tuple, web: dic
         database_check()
 
 
-def watch(runtime, *, health_timeout: float = 180, poll_interval: float = 3) -> dict:
+def watch(runtime, *, health_timeout: float = 180, poll_interval: float = 3, allow_prepare: bool = True) -> dict:
     """Core: adapter нужен для локальных тестов без Docker/серверов."""
     context: dict = {}
-    # W07 ждёт inner watcher 240 секунд. Сумма отдельных лимитов не является
-    # общим лимитом: deadline включает pull, up, health, postcheck и cleanup CLI.
-    runtime.start_deadline(200)
+    runtime.start_deadline(SWITCH_SECONDS)
     try:
-        return _watch(runtime, context, health_timeout, poll_interval)
+        return _watch(runtime, context, health_timeout, poll_interval, allow_prepare)
     except WatchError as error:
         error.context = context
         raise
@@ -604,95 +734,146 @@ def watch(runtime, *, health_timeout: float = 180, poll_interval: float = 3) -> 
         raise error from None
 
 
-def _watch(runtime, context: dict, health_timeout: float, poll_interval: float) -> dict:
+def _watch(runtime, context: dict, health_timeout: float, poll_interval: float, allow_prepare: bool) -> dict:
     target = target_for(runtime.hostname(), runtime.cwd())
     context["project"] = target.project
     with runtime.lock(target) as acquired:
         if not acquired:
             return {"status": "busy", "project": target.project}
-        config = runtime.compose_config(target)
-        check_config(config, target)
-        migrate = migration_enabled(config, target)
-        db_before = database_snapshot(runtime.inspect_container(target, "db"), target, config)
-        web = runtime.inspect_container(target, "web")
-        check_container(web, target, "web")
-        context.update(image=web["Image"], web=web["Id"], health=health_status(web), database=db_before[0])
+        try:
+            return _watch_locked(runtime, target, context, health_timeout, poll_interval, allow_prepare)
+        except Exception as error:
+            report_retry(runtime, context, error.code if isinstance(error, WatchError) else "unexpected-error")
+            raise
 
-        if kp_enabled(config):
-            return watch_pair(runtime, target, config, db_before, web, context, health_timeout, poll_interval)
 
-        def check_database():
-            current = database_snapshot(runtime.inspect_container(target, "db"), target, config)
-            require(current == db_before, "database-drift")
-
-        retention = retention_for(runtime, target, context, {"web": web["Image"]})
+def _watch_locked(runtime, target: Target, context: dict, health_timeout: float, poll_interval: float,
+                  allow_prepare: bool) -> dict:
+    runtime.require_refresh_idle(target)
+    config, migrate, db_before, web, renderer = snapshot_target(runtime, target, context)
+    release = observe_release(runtime, target, context)
+    paired = kp_enabled(config)
+    cached = cached_release(runtime, release, paired, context)
+    images = {"web": web["Image"], "kp-renderer": renderer["Image"] if renderer else None,
+              "candidate-web": cached.web["Id"] if cached.web else None,
+              "candidate-renderer": cached.renderer["Id"] if cached.renderer else None}
+    retention = retention_for(runtime, target, context, images)
+    try:
         if retention:
-            try:
-                retention.preflight()
-            except Exception:
-                runtime.enter_postcheck()
-                check_database()
-                raise
-        # Никакого up при ошибке pull, даже если новый образ уже есть в кеше.
-        runtime.pull(target)
-        desired_image = runtime.inspect_image(target)
-        desired, revision = image_identity(desired_image)
-        context.update(image=desired, revision=revision)
+            retention.preflight()
+    except Exception:
+        runtime.enter_postcheck()
+        require(database_snapshot(runtime.inspect_container(target, "db"), target, config) == db_before, "database-drift")
+        raise
+    if not cached.ready:
+        if allow_prepare:
+            record_deployment(runtime, context, "queued")
+            runtime.start_preparation(target)
+        else:
+            report_retry(runtime, context, "release-cache-missing")
+        return {**context, "status": "preparation-scheduled" if allow_prepare else "deferred"}
+
+    record_deployment(runtime, context, "activating")
+    if paired:
+        runtime.reserve_pair_rollback()
+        result = watch_pair(runtime, target, config, db_before, web, renderer, migrate, release, cached,
+                            context, retention, health_timeout, poll_interval)
+    else:
+        result = watch_web(runtime, target, config, db_before, web, migrate, release, cached,
+                           context, retention, health_timeout, poll_interval)
+    context["current_revision"] = result["revision"]
+    record_deployment(runtime, context, "deployed")
+    return result
+
+
+def watch_web(runtime, target: Target, config: dict, db_before: tuple, web: dict, migrate: bool,
+              release: RegistryRelease, cached: CachedRelease, context: dict, retention,
+              health_timeout: float, poll_interval: float) -> dict:
+    desired, revision = image_identity(cached.web)
+    context.update(image=desired, revision=revision, web_ref=release.web_ref)
+    old_id = web["Image"]
+
+    def check_database():
+        current = database_snapshot(runtime.inspect_container(target, "db"), target, config)
+        require(current == db_before, "database-drift")
+
+    def check_inputs():
         require(runtime.compose_config(target) == config, "compose-drift")
         check_database()
-        web = runtime.inspect_container(target, "web")
-        check_container(web, target, "web")
-        context.update(web=web["Id"], health=health_status(web))
-        result = {"project": target.project, "image": desired, "revision": revision,
-                  "database": db_before[0]}
-        if web["Image"] == desired and not (migrate and migration_cutover_needed(web, config)):
-            require(health_status(web) == "healthy", "web-unhealthy")
-            unchanged = {**result, "status": "unchanged", "web": web["Id"], "health": "healthy"}
-            if not retention:
-                return unchanged
-            try:
-                return retention.finish(unchanged)
-            finally:
-                runtime.enter_postcheck()
-                check_database()
+        current = runtime.inspect_container(target, "web")
+        check_container(current, target, "web")
+        require((current["Id"], current["Image"]) == (web["Id"], old_id), "web-container-drift")
+        return current
 
-        require(image_identity(runtime.inspect_image(target))[0] == desired, "image-tag-drift")
-        # Повторный pull и запуск зависимостей запрещены. При любой ошибке up/health
-        # БД только перечитывается; никаких автоматических restore или down.
-        try:
+    result = {"project": target.project, "image": desired, "revision": revision,
+              "web_ref": release.web_ref, "database": db_before[0]}
+    try:
+        current = check_inputs()
+        if old_id == desired and not (migrate and migration_cutover_needed(current, config)):
+            require(health_status(current) == "healthy", "web-unhealthy")
+            runtime.align_web_tag(target, release.web_ref, desired)
+            result.update(status="unchanged", web=web["Id"], health="healthy")
+        else:
+            verify_switch(runtime, target, context, release, cached, old_id)
             if migrate:
-                reference = migration_image(runtime, desired_image, web["Image"])
-                runtime.migrate_web(target, config, db_before, reference, desired)
+                require(migration_image(runtime, cached.web, old_id) == release.web_ref, "migration-image-drift")
+                runtime.migrate_web(target, config, db_before, release.web_ref, desired)
                 context["migration"] = result["migration"] = "applied"
+                verify_switch(runtime, target, context, release, cached, old_id)
+            if not migrate or target.project == "crm":
+                check_inputs()
+            else:
                 check_database()
                 require(runtime.compose_config(target) == config, "compose-drift")
-                if target.project == "crm":
-                    current = runtime.inspect_container(target, "web")
-                    check_container(current, target, "web")
-                    require((current["Id"], current["Image"]) == (web["Id"], web["Image"]), "web-container-drift")
-                runtime.up_stable_pin(target, {"web": reference}, config)
+            context["switch_started"] = True
+            if migrate:
+                runtime.up_stable_pin(target, {"web": release.web_ref}, config)
             else:
-                runtime.up(target)
+                runtime.up(target, release.web_ref)
             deadline = runtime.monotonic() + health_timeout
             while True:
                 remaining = deadline - runtime.monotonic()
                 require(remaining > 0, "web-health-timeout")
-                web = runtime.inspect_container(target, "web", timeout=min(30, remaining))
-                check_container(web, target, "web")
-                context.update(web=web["Id"], health=health_status(web))
-                require(web["Image"] == desired, "web-image-mismatch")
-                if health_status(web) == "healthy":
+                current = runtime.inspect_container(target, "web", timeout=min(30, remaining))
+                check_container(current, target, "web")
+                context.update(web=current["Id"], health=health_status(current))
+                require(current["Image"] == desired, "web-image-mismatch")
+                if health_status(current) == "healthy":
                     break
-                remaining = deadline - runtime.monotonic()
-                require(remaining > 0, "web-health-timeout")
-                runtime.sleep(min(poll_interval, remaining))
-            result.update(status="deployed", web=web["Id"], health="healthy")
-            if retention:
-                result = retention.finish(result)
-        finally:
-            runtime.enter_postcheck()
+                runtime.sleep(min(poll_interval, max(0, deadline - runtime.monotonic())))
             check_database()
-        return result
+            runtime.align_web_tag(target, release.web_ref, desired, old_id)
+            result.update(status="deployed", web=current["Id"], health="healthy")
+        return retention.finish(result) if retention else result
+    finally:
+        runtime.enter_postcheck()
+        check_database()
+
+
+def refresh_active(root: Path = REFRESH_ROOT, *, owner_uid: int = 0) -> bool:
+    """Читает тот же marker, который W07 публикует атомарно до переноса данных."""
+    try:
+        info = root.lstat()
+        require(stat.S_ISDIR(info.st_mode) and info.st_uid == owner_uid
+                and (os.name != "posix" or stat.S_IMODE(info.st_mode) == 0o700), "unsafe-refresh-state")
+        try:
+            fd = os.open(root / "active.json", os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        except FileNotFoundError:
+            return False
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == owner_uid and info.st_nlink == 1
+                    and (os.name != "posix" or not info.st_mode & 0o077), "unsafe-refresh-state")
+            data = stream.read(4097)
+        require(len(data) <= 4096, "unsafe-refresh-state")
+        marker = json.loads(data)
+        require(isinstance(marker, dict) and marker.get("owner") == "pero-staging-refresh-v1"
+                and "runId" in marker, "unsafe-refresh-state")
+        run = marker["runId"]
+        require(run is None or (isinstance(run, str) and str(uuid.UUID(run)) == run), "unsafe-refresh-state")
+        return run is not None
+    except (OSError, ValueError):
+        raise WatchError("unsafe-refresh-state") from None
 
 
 class DockerRuntime:
@@ -703,6 +884,7 @@ class DockerRuntime:
         self.postcheck_reserve = 15
         self.kp_mode = False
         self._image_space_paths: list[Path] | None = None
+        self._lock_fd: int | None = None
 
     def image_retention_budget(self) -> float:
         return float("inf") if self.deadline is None else self.deadline - self.monotonic() - self.postcheck_reserve - 5
@@ -779,28 +961,78 @@ class DockerRuntime:
     def cwd(self) -> str:
         return str(Path.cwd().resolve())
 
+    @staticmethod
+    def lock_path(target: Target) -> Path:
+        return Path(f"/run/lock/pero-{target.project}-deploy.lock")
+
+    @staticmethod
+    def check_lock(info) -> None:
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600, "unsafe-lock")
+
     @contextmanager
     def lock(self, target: Target):
         import fcntl  # Linux runtime; fake tests также работают на Windows.
 
-        descriptor = os.open(f"/run/lock/pero-{target.project}-deploy.lock",
-                             os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        descriptor = os.open(self.lock_path(target), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            info = os.fstat(descriptor)
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
-                    and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == 0o600,
-                    "unsafe-lock")
+            self.check_lock(os.fstat(descriptor))
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 yield False
             else:
+                self._lock_fd = descriptor
                 yield True
         finally:
+            self._lock_fd = None
             os.close(descriptor)
 
+    @contextmanager
+    def inherit_lock(self, target: Target, descriptor: int):
+        import fcntl
+
+        require(descriptor >= 3, "unsafe-lock")
+        opened = os.fstat(descriptor)
+        expected = self.lock_path(target).lstat()
+        self.check_lock(opened)
+        self.check_lock(expected)
+        require((opened.st_dev, opened.st_ino) == (expected.st_dev, expected.st_ino), "unsafe-lock")
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        self._lock_fd = descriptor
+        try:
+            yield
+        finally:
+            self._lock_fd = None
+            os.close(descriptor)
+
+    def start_preparation(self, target: Target) -> None:
+        helper = Path(target.directory) / "watch-crm.py"
+        require(self._lock_fd is not None and Path(__file__).resolve() == helper, "preparation-launch-guard")
+        try:
+            subprocess.Popen([sys.executable, str(helper), "--prepare-images", str(self._lock_fd)],
+                             cwd=target.directory, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(self._lock_fd,))
+        except OSError:
+            raise WatchError("preparation-launch-failed") from None
+
+    def require_refresh_idle(self, target: Target) -> None:
+        if target.project == "crm-staging":
+            require(not refresh_active(), "refresh-active")
+
+    def request_activation(self, target: Target) -> None:
+        entrypoint = "watch-staging.sh" if target.project == "crm-staging" else "watch-prod.sh"
+        path = Path(target.directory) / entrypoint
+        info = path.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0
+                and info.st_nlink == 1 and not info.st_mode & 0o022, "activation-entrypoint-guard")
+        self.start_deadline(255)
+        self.enter_postcheck()
+        self.command([str(path)], "request-activation", timeout=245, directory=target.directory, ready_only=True)
+
     def command(self, args: list[str], operation: str, *, timeout: float = 30,
-                directory: str | None = None, overrides: dict | None = None) -> str:
+                directory: str | None = None, overrides: dict | None = None, guard=None,
+                hold_lock: bool = False, ready_only: bool = False) -> str:
         if self.deadline is not None:
             # До 5 секунд на SIGKILL/reap входят в общий лимит. Последние 15
             # секунд принадлежат postcheck, а не pull/up/health.
@@ -817,14 +1049,35 @@ class DockerRuntime:
         if overrides:
             require(set(overrides) <= WATCH_PIN_VARIABLES, "migration-pin-variables")
             env.update(overrides)
+        env.pop(READY_ONLY_ENV, None)
+        if ready_only:
+            env[READY_ONLY_ENV] = "1"
+        options = {}
+        if hold_lock:
+            require(self._lock_fd is not None, "unsafe-lock")
+            options["pass_fds"] = (self._lock_fd,)
+        if guard:
+            guard()
         try:
             process = subprocess.Popen(args, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                                       encoding="utf-8", errors="replace", start_new_session=os.name == "posix")
+                                       encoding="utf-8", errors="replace", start_new_session=os.name == "posix", **options)
         except OSError:
             raise WatchError(f"{operation}-failed") from None
         try:
-            output, _ = process.communicate(timeout=timeout)
+            if guard:
+                deadline = self.monotonic() + timeout
+                while True:
+                    try:
+                        output, _ = process.communicate(timeout=min(1, max(0, deadline - self.monotonic())))
+                        guard()
+                        break
+                    except subprocess.TimeoutExpired:
+                        if self.monotonic() >= deadline:
+                            raise
+                        guard()
+            else:
+                output, _ = process.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
             self.kill_process_group(process)
             raise WatchError(f"{operation}-timeout") from None
@@ -850,6 +1103,9 @@ class DockerRuntime:
 
     def record_result(self, result: dict) -> None:
         ResultJournal().record(result)
+
+    def record_deployment(self, result: dict) -> None:
+        ResultJournal().record_deployment(result)
 
     def compose(self, target: Target, args: list[str], operation: str, *, timeout: float = 30,
                 paired: bool | None = None, pin_file: Path | None = None, overrides: dict | None = None) -> str:
@@ -913,13 +1169,56 @@ class DockerRuntime:
         require(isinstance(values, list) and len(values) == 1, "image-inspect-invalid")
         return values[0]
 
-    def pull_image_ref(self, reference: str) -> None:
-        require(bool(re.fullmatch(re.escape(KP_REPOSITORY) + r"@sha256:[a-f0-9]{64}", reference)), "kp-pull-reference")
-        self.command(DOCKER + ["pull", reference], "kp-renderer-pull", timeout=120)
+    def remote_release(self, target: Target) -> RegistryRelease:
+        # Buildx читает index/config с текущими Docker credentials, без слоёв.
+        template = "{{.Manifest.Digest}} {{json .Image}}"
+        output = self.command(DOCKER + ["buildx", "imagetools", "inspect", target.image, "--format", template],
+                              "registry-release", timeout=20)
+        try:
+            digest, config = output.split(maxsplit=1)
+            labels = json.loads(config)["config"]["Labels"]
+            revision = labels["org.opencontainers.image.revision"]
+            require(bool(IMAGE_RE.fullmatch(digest) and REVISION_RE.fullmatch(revision))
+                    and labels.get("pero.ci.repository") == "navasiolau/pero_crm"
+                    and labels.get("pero.ci.service") == "web", "registry-release-invalid")
+        except (ValueError, KeyError, TypeError):
+            raise WatchError("registry-release-invalid") from None
+        return RegistryRelease(digest, revision)
+
+    def cached_image(self, reference: str) -> dict | None:
+        try:
+            return self.inspect_image_ref(reference)
+        except WatchError as error:
+            if error.code == "kp-image-inspect-failed":
+                return None
+            raise
+
+    def prepare_image(self, target: Target, reference: str, operation: str) -> None:
+        require(managed_digest_reference(reference), "preparation-image-reference")
+        self.require_refresh_idle(target)
+        require(self.image_free_bytes() >= MIN_IMAGE_FREE_BYTES, "insufficient-image-space")
+        self.start_deadline(PULL_SECONDS)
+        self.enter_postcheck()
+        # timeout и унаследованный flock ограничивают pull даже при гибели Python.
+        self.command(["timeout", "--signal=KILL", f"{PULL_SECONDS - 5}s", *DOCKER, "pull", reference],
+                     operation, timeout=PULL_SECONDS, guard=lambda: self.require_refresh_idle(target), hold_lock=True)
+
+    def align_web_tag(self, target: Target, reference: str, desired: str, previous: str | None = None) -> None:
+        tagged = self.inspect_image(target)
+        image, revision = image_identity(tagged)
+        if image != desired:
+            if previous is None:
+                # После обрыва между up и записью тега текущая проверенная пара уже работает.
+                require(revision and immutable_ref(tagged, WEB_REPOSITORY), "image-tag-drift")
+            else:
+                require(image == previous, "image-tag-drift")
+            self.command(DOCKER + ["image", "tag", reference, target.image], "web-tag", timeout=10)
+            require(image_identity(self.inspect_image(target))[0] == desired, "image-tag-drift")
 
     def up_pair(self, target: Target, references: dict) -> None:
         services = {service: {"image": reference} for service, reference in references.items() if reference is not None}
-        require(self.kp_mode and "web" in services and set(services) <= {"web", "kp-renderer"}, "kp-up-services")
+        require("web" in services and set(services) <= ({"web", "kp-renderer"} if self.kp_mode else {"web"}),
+                "kp-up-services")
         for name, service in services.items():
             repository = WEB_REPOSITORY if name == "web" else KP_REPOSITORY
             require(bool(IMAGE_RE.fullmatch(service["image"])) or bool(re.fullmatch(
@@ -1088,12 +1387,8 @@ class DockerRuntime:
         role = bound_database_url(config["services"]["web"]["environment"]["DATABASE_URL"], database)
         return f"postgresql://{role}:not-used@db:5432/{database}"
 
-    def pull(self, target: Target) -> None:
-        self.compose(target, ["pull", "web"], "pull", timeout=180)
-
-    def up(self, target: Target) -> None:
-        self.compose(target, ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "web"],
-                     "up", timeout=120)
+    def up(self, target: Target, reference: str) -> None:
+        self.up_pair(target, {"web": reference})
 
     monotonic = staticmethod(time.monotonic)
     sleep = staticmethod(time.sleep)
@@ -1112,16 +1407,20 @@ class ResultJournal:
         if os.name == "posix":
             require(stat.S_IMODE(info.st_mode) == 0o600, "unsafe-journal-mode")
 
-    def record(self, result: dict) -> None:
+    def snapshot_path(self, name: str) -> Path:
         self.state.mkdir(mode=0o700, exist_ok=True)
         info = self.state.lstat()
         require(stat.S_ISDIR(info.st_mode) and info.st_uid == self.owner_uid,
                 "unsafe-journal-directory")
         if os.name == "posix":
             require(stat.S_IMODE(info.st_mode) == 0o700, "unsafe-journal-directory-mode")
-        snapshot = self.state / "result.json"
+        snapshot = self.state / name
         if snapshot.exists() or snapshot.is_symlink():
             self.check_file(snapshot.lstat())
+        return snapshot
+
+    def record(self, result: dict) -> None:
+        snapshot = self.snapshot_path("result.json")
         entry = {"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), **result}
         content = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
@@ -1131,7 +1430,14 @@ class ResultJournal:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        fd, temporary = tempfile.mkstemp(prefix=".result-", dir=self.state)
+        self.atomic_snapshot(snapshot, content)
+
+    def record_deployment(self, result: dict) -> None:
+        self.atomic_snapshot(self.snapshot_path("deployment.json"),
+                             (json.dumps(result, ensure_ascii=False) + "\n").encode("utf-8"))
+
+    def atomic_snapshot(self, snapshot: Path, content: bytes) -> None:
+        fd, temporary = tempfile.mkstemp(prefix=f".{snapshot.stem}-", dir=self.state)
         try:
             with os.fdopen(fd, "wb") as stream:
                 self.check_file(os.fstat(stream.fileno()))
@@ -1150,16 +1456,16 @@ class ResultJournal:
                 os.unlink(temporary)  # Только собственный временный snapshot.
 
 
-def run(runtime, emit=print) -> int:
+def run(runtime, emit=print, *, allow_prepare=True) -> int:
     try:
-        result = watch(runtime)
+        result = watch(runtime, allow_prepare=allow_prepare)
     except WatchError as error:
         result = {**error.context, "status": "error", "error": error.code}
     except Exception:
         # Traceback/config/stderr могут содержать пароли, поэтому только код.
         result = {"status": "error", "error": "unexpected-error"}
     # Не создавать журнал на произвольном хосте/в неверном каталоге.
-    if result.get("project") in ("crm", "crm-staging"):
+    if result.get("project") in ("crm", "crm-staging") and result["status"] != "busy":
         try:
             runtime.record_result(result)
         except (WatchError, OSError):
@@ -1167,6 +1473,15 @@ def run(runtime, emit=print) -> int:
                       "journal_error": "journal-failed"}
     emit(result)
     return 1 if result["status"] == "error" else 0
+
+
+def run_preparation(runtime, descriptor: int) -> int:
+    target = target_for(runtime.hostname(), runtime.cwd())
+    with runtime.inherit_lock(target, descriptor):
+        ready = prepare_images(runtime, target)
+    if ready:
+        runtime.request_activation(target)
+    return 0 if ready else 1
 
 
 def preview_image_retention(runtime, emit=print) -> int:
@@ -1203,14 +1518,26 @@ def main() -> int:
         print(json.dumps({"at": datetime.datetime.now(datetime.timezone.utc).isoformat(), **result},
                          ensure_ascii=False), flush=True)
 
-    if sys.argv[1:]:
+    arguments = sys.argv[1:]
+    if arguments:
         try:
-            require(sys.argv[1:] == ["--image-retention-dry-run"], "unknown-watcher-option")
-            return preview_image_retention(DockerRuntime(), emit)
+            if arguments == ["--image-retention-dry-run"]:
+                return preview_image_retention(DockerRuntime(), emit)
+            require(len(arguments) == 2 and arguments[0] == "--prepare-images"
+                    and bool(re.fullmatch(r"[0-9]{1,7}", arguments[1])), "unknown-watcher-option")
+
+            def terminate(_signal, _frame):
+                raise WatchError("preparation-interrupted")
+
+            signal.signal(signal.SIGTERM, terminate)
+            return run_preparation(DockerRuntime(), int(arguments[1]))
         except WatchError as error:
             emit({"status": "error", "error": error.code})
             return 1
-    return run(DockerRuntime(), emit)
+        except Exception:
+            emit({"status": "error", "error": "watcher-command-failed"})
+            return 1
+    return run(DockerRuntime(), emit, allow_prepare=os.environ.get(READY_ONLY_ENV) != "1")
 
 
 if __name__ == "__main__":

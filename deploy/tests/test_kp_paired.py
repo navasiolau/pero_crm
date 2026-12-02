@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
-from test_watch_crm import FakeRuntime, container, watcher, OLD_IMAGE, NEW_IMAGE, REVISION
+from test_watch_crm import FakeRuntime, container, watcher, OLD_IMAGE, NEW_IMAGE, NEXT_IMAGE, REVISION
 
 OLD_RENDERER = "sha256:" + "7" * 64
 NEW_RENDERER = "sha256:" + "8" * 64
@@ -45,10 +45,8 @@ class PairedRuntime(FakeRuntime):
         for value in list(self.images.values()):
             self.images[value["RepoDigests"][0]] = value
         self.pairs, self.removed = [], []
-        self.renderer_available = True
         self.fail_new = False
         self.fail_web_new = False
-        self.after_renderer_pull = lambda: None
 
     def make_renderer(self, image):
         network = f"{self.host}_kp_render"
@@ -73,13 +71,6 @@ class PairedRuntime(FakeRuntime):
     def inspect_image_ref(self, reference):
         self.calls.append("image-ref")
         return copy.deepcopy(self.images[reference])
-
-    def pull_image_ref(self, reference):
-        self.calls.append("pull:renderer")
-        if not self.renderer_available:
-            raise watcher.WatchError("kp-renderer-pull-failed")
-        assert reference == watcher.KP_REPOSITORY + "@" + NEW_ROOT
-        self.after_renderer_pull()
 
     def inspect_optional_container(self, target, service):
         self.check_budget()
@@ -107,6 +98,7 @@ class PairedRuntime(FakeRuntime):
             self.renderer = self.make_renderer(self.images[references["kp-renderer"]]["Id"])
             if self.fail_new and self.renderer["Image"] == NEW_RENDERER:
                 self.renderer["State"].update(Running=False, Health={"Status": "unhealthy"})
+        self.after_up()
 
     def remove_created_renderer(self, target, image, config):
         assert self.renderer["Image"] == image
@@ -190,7 +182,7 @@ class PairedDeployTests(unittest.TestCase):
                 with self.assertRaisesRegex(watcher.WatchError, "kp-compose-tmpfs"):
                     watcher.watch(runtime)
                 self.assertEqual(runtime.pairs, [])
-                self.assertNotIn("pull:renderer", runtime.calls)
+                self.assertNotIn("queue", runtime.calls)
 
     def test_current_renderer_requires_executable_tmpfs_and_accepts_reordered_flags(self):
         for flags in ("rw,nosuid,size=512m,mode=1777", "rw,nosuid,exec,noexec,size=512m,mode=1777"):
@@ -210,7 +202,7 @@ class PairedDeployTests(unittest.TestCase):
         runtime.configuration["services"]["web"]["environment"]["PERO_KP_ENABLED"] = "0"
         self.assertEqual(watcher.watch(runtime)["status"], "deployed")
         self.assertEqual(runtime.calls.count("up:web"), 1)
-        self.assertNotIn("pull:renderer", runtime.calls)
+        self.assertNotIn("queue", runtime.calls)
         self.assertEqual(runtime.pairs, [])
 
     def test_paired_update_resolves_immutable_images_of_same_release(self):
@@ -224,16 +216,16 @@ class PairedDeployTests(unittest.TestCase):
 
     def test_partial_registry_publication_changes_neither_running_service(self):
         runtime = PairedRuntime()
-        runtime.renderer_available = False
-        with self.assertRaisesRegex(watcher.WatchError, "kp-renderer-pull-failed"):
-            watcher.watch(runtime)
+        runtime.missing.add(f"{watcher.KP_REPOSITORY}@{NEW_ROOT}")
+        self.assertEqual(watcher.watch(runtime)["status"], "preparation-scheduled")
         self.assertEqual(runtime.pairs, [])
         self.assertEqual((runtime.web["Image"], runtime.renderer["Image"]), (OLD_IMAGE, OLD_RENDERER))
 
     def test_binding_mismatch_and_recreated_container_refuse_before_up(self):
         for change, code in [(lambda r: r.images[NEW_RENDERER]["Config"]["Labels"].update({"pero.kp.fonts": "f" * 64}), "kp-template-binding"),
-                             (lambda r: setattr(r, "after_pull", lambda: r.web.update(Id="f" * 64)), "kp-container-drift"),
-                             (lambda r: setattr(r, "after_renderer_pull", lambda: setattr(r, "local_image", OLD_IMAGE)), "image-tag-drift")]:
+                             (lambda r: setattr(r, "after_registry", lambda: r.web.update(Id="f" * 64)), "kp-container-drift"),
+                             (lambda r: setattr(r, "after_registry", lambda: setattr(r, "registry_image", NEXT_IMAGE)),
+                              "registry-release-superseded")]:
             runtime = PairedRuntime()
             change(runtime)
             with self.assertRaisesRegex(watcher.WatchError, code):
