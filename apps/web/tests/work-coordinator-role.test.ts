@@ -58,8 +58,8 @@ test("coordinator manages a price, keeps base access/pay, and loses catalog writ
   assert.equal(role.roleLabels[coordinator], "Ответственный за работы");
   assert.equal(homePathForRoles(roles), "/my");
   assert.equal(canAccrueOrdinarySalary(["ENGINEER", coordinator]), false, "Addition must not change pure engineer compensation");
-  assert.deepEqual(visibleProductStatuses(roles).map(row => row.id), ["PRODUCTION", "STORAGE"]);
-  assert.deepEqual(visibleProductStatuses(["MOUNTER", coordinator]).map(row => row.id), ["INSTALLATION"]);
+  assert.deepEqual(visibleProductStatuses(roles).map(row => row.id), ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"]);
+  assert.deepEqual(visibleProductStatuses(["MOUNTER", coordinator]).map(row => row.id), ["STORAGE", "INSTALLATION", "DONE"]);
   const baseMenu = navItemsForRole(["WORKER"]).map(item => item.href);
   const menu = navItemsForRole(roles).map(item => item.href);
   assert.equal(menu.includes("/prices"), true);

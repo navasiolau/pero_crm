@@ -2,7 +2,7 @@ import type { Prisma, Role } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { canCreateOrdinaryWork, canEditOrdinaryWork } from "@/lib/ordinary-work-access";
 import { allocatedWorkQuantity, quantityAtoms, quantityFromAtoms } from "@/lib/work-shares";
-import { productAssignmentWriteWhere, productVisibilityWhere, resolveVisibilityActor, workVisibilityWhere } from "@/server/access/visibility";
+import { productAssignmentWriteWhere, operationalProductWhere, resolveVisibilityActor, workVisibilityWhere } from "@/server/access/visibility";
 import { productDraftAccessSelect } from "@/server/access/product-draft-context";
 import { canAddProductWork } from "./access";
 import { isOrdinaryWork, workPlanRevision } from "./plan";
@@ -26,7 +26,7 @@ export async function listProductWorkOperations(actor: { id: string; roles: Role
   const current = await db.user.findUnique({ where: { id: actor.id }, select: { id: true, roles: true, active: true } });
   if (!current?.active) return {};
   const visibility = await resolveVisibilityActor(db, current);
-  const product = await db.product.findFirst({ where: { id: productId, AND: [productVisibilityWhere(visibility)] }, select: { ...productDraftAccessSelect, id: true, status: true } });
+  const product = await db.product.findFirst({ where: { id: productId, AND: [operationalProductWhere(visibility)] }, select: { ...productDraftAccessSelect, id: true, status: true } });
   if (!product) return {};
   const works = await db.work.findMany({ where: { productId, AND: [workVisibilityWhere(visibility)] }, include: {
     tasks: { where: { deletedAt: null }, select: { id: true, quantity: true, allocationGroupId: true } },

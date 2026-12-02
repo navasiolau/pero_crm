@@ -1,6 +1,6 @@
 import {canAddProductWork} from "@/server/works/access";
 import {listWorkPriceOptions,listProductWorkOperations} from "@/server/works/queries";
-import {fieldProductStatuses} from "@/lib/field-product-visibility";
+import { fieldProductStatuses, lateProductDetailStatuses } from "@/lib/field-product-visibility";
 import { notFound, redirect } from "next/navigation";
 import { TriangleAlert } from "lucide-react";
 
@@ -10,7 +10,7 @@ import { displayClientName } from "@/lib/labels";
 import { prisma } from "@/lib/prisma";
 import { ADMIN_ROLES, FIELD_ROLES, MANAGER_ROLES, OFFICE_ROLES, WAREHOUSE_MANAGE_ROLES, WAREHOUSE_MONEY_ROLES, hasAnyRole } from "@/lib/roles";
 import {canViewProductMoney} from "@/lib/product-financial-access";
-import { canEditProductTechnicalBlock, resolveVisibilityActor } from "@/server/access/visibility";
+import { canEditProductTechnicalBlock, operationalProductWhere, resolveVisibilityActor } from "@/server/access/visibility";
 import { canManageProductFiles } from "@/lib/file-management";
 import { allocatedWorkQuantity } from "@/lib/work-shares";
 import { getProductFor } from "@/server/products/queries";
@@ -18,7 +18,7 @@ import { deleteProductSketchAction } from "@/server/products/cover-actions";
 import { listClients, listEngineers, listWorkers } from "@/server/projects/queries";
 import {listWorkerAllocationData} from "@/server/tasks/worker-allocation-queries";
 import { mapTaskDetails } from "@/server/tasks/queries";
-import { getProjectMaterials, listProductMaterialOptions } from "@/server/warehouse/queries";
+import { getProductCardMaterials, listProductMaterialOptions } from "@/server/warehouse/queries";
 
 import { ProductMeasurement, ProductDocuments } from "@/components/product-attachments";
 import {ordinaryFileListView} from "@/server/files/list-view";
@@ -57,13 +57,14 @@ export default async function ProductPage({
   const canManage = hasAnyRole(role, MANAGER_ROLES);
   const canViewAllPercentage = canViewProductMoney(role);
   const canEditTech = canEditProductTechnicalBlock(actor, product) && (canManage || product.engineerId === actor.id);
-  const canManageFiles = canManageProductFiles(role, product);
+  const canManageFiles = canManageProductFiles(role, product) && (canManage ||
+    !!await prisma.product.findFirst({ where: { id: product.id, AND: [operationalProductWhere(actor)] }, select: { id: true } }));
   const canAllocateWork=hasAnyRole(role,FIELD_ROLES)&&fieldProductStatuses(role).includes(product.status)&&!canManage;
   const allocationData=canAllocateWork?await listWorkerAllocationData(session.user.id,product.id):undefined;
   const canAddWork=canAddProductWork(role,product.status,product);
   const workOperations=await listProductWorkOperations(actor,product.id);
   const showAmount = canViewProductMoney(role);
-  const showMaterials = hasAnyRole(role, OFFICE_ROLES);
+  const showMaterials = hasAnyRole(role, OFFICE_ROLES) || lateProductDetailStatuses(role).includes(product.status);
   const showMoney = hasAnyRole(role, WAREHOUSE_MONEY_ROLES);
   const canIssueReturn=hasAnyRole(role,WAREHOUSE_MANAGE_ROLES);
   const showJournal = hasAnyRole(role, ADMIN_ROLES);
@@ -75,7 +76,7 @@ export default async function ProductPage({
       listWorkers(),
       listEngineers(),
       listWorkPriceOptions(actor,product.id),
-      showMaterials ? getProjectMaterials(product.id, session.user) : Promise.resolve(null),
+      showMaterials ? getProductCardMaterials(product.id, actor) : Promise.resolve(null),
       showMaterials && (canManage||canIssueReturn) ? listProductMaterialOptions(session.user) : Promise.resolve({plan:[],issue:[]}),
       getProductPercentageView({ id: session.user.id, roles: role }, product.id),
     ]);
@@ -99,7 +100,7 @@ export default async function ProductPage({
           deleteCoverAction={deleteProductSketchAction}
           header={<div className="flex min-w-0 flex-col gap-4" data-product-header="stacked">
             <ProductHeader product={{id:product.id,number:product.number,title:product.title,kind:product.kind,status:product.status,expectedPrice:showAmount?product.expectedPrice?.toString()??null:null,quantity:product.quantity,description:product.description,projectId:product.project.id,projectStage:product.project.stage,canAccessDraft:product.canAccessDraft,engineerId:product.engineerId}}
-              currency={product.project.currency} canManage={canManage} showAmount={showAmount} actorRoles={role} actorUserId={session.user.id} backHref={returnDestination.href} hasB3d={percentageView.hasB3d} noModel={percentageView.noModel} isEngineeringParticipant={percentageView.sections.ENGINEERING.ownMember!==null}/>
+              currency={product.project.currency} canManage={canManage} showAmount={showAmount} actorRoles={role} actorUserId={session.user.id} backHref={returnDestination.href} hasB3d={percentageView.hasB3d} noModel={percentageView.noModel} />
             <ProductInlineTitle number={product.number} canManage={canManage}/>
             <ProductInlineContacts canManage={canManage} clients={(canManage?clients:[product.project.client]).map(client=>({id:client.id,label:displayClientName(client),phone:client.phone,address:client.address}))}/>
           </div>}
@@ -121,12 +122,12 @@ export default async function ProductPage({
             products={[
               { id: product.id, number: product.number, title: product.title },
             ]}
-            tasks={await mapTaskDetails(product.tasks, actor)}
+            tasks={await mapTaskDetails(product.tasks, actor, product)}
             works={product.works.map((work) => ({
               id: work.id,
               title: work.title,
               productId: work.productId,
-              canDistributePiecework: work.canDistributePiecework,
+              canDistributePiecework: work.canDistributePiecework && workOperations[work.id] !== undefined,
               quantity: work.quantity.toString(),
               quantityPerUnit: work.quantityPerUnit?.toString() ?? null,
               unitSnapshot:work.unitSnapshot,
@@ -152,6 +153,7 @@ export default async function ProductPage({
               price: item.price.toString(),
             }))}
             canManage={canManage}
+            showWorkMoney={showAmount}
             workers={workers.map((worker) => ({
               id: worker.id,
               name: worker.name,

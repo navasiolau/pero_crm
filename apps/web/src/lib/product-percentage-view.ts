@@ -7,6 +7,7 @@ export interface ProductPercentageMemberView {
   shareUnits: number;
   amount: string | null;
 }
+export type ProductPercentageOwnMemberView = Pick<ProductPercentageMemberView, "userId" | "name" | "amount">;
 export interface ProductPercentageSectionView {
   currentRatePercent?: string | null;
   assignee?: {userId:string;name:string;active:boolean;eligible:boolean} | null;
@@ -27,7 +28,7 @@ export interface ProductPercentageSectionView {
   revision: number;
   canManage: boolean;
   canTransfer: boolean;
-  ownMember: ProductPercentageMemberView | null;
+  ownMember: ProductPercentageOwnMemberView | null;
   legacyPaidSummary: { amount: string; currency: string; count: number } | null;
   skippedSnapshot: { completedAt: string; reason: string | null; price: string | null;
     ratePercent: string | null; productCurrency: string;

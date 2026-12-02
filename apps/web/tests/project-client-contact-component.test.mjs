@@ -16,7 +16,22 @@ import React from 'react';import {createRoot} from 'react-dom/client';
 import {ProjectInlineProvider} from '@/components/project-inline-provider';
 import {OverviewTab} from '@/app/(app)/projects/[id]/overview-tab';
 import {SinglePercentageRow} from '@/app/(app)/products/[id]/product-percentage-panel';
-function Percentages(){const people={ENGINEERING:{id:'e',name:'Инженер',roles:['ENGINEER']},ASSEMBLY:{id:'w',name:'Сборщик',roles:['WORKER']},INSTALLATION:{id:'i',name:'Монтажник',roles:['MOUNTER']}},profile=window.__profile,canManage=profile==='manager';return <main className="space-y-4 p-4">{Object.keys(people).map(kind=>{const person=people[kind],own=profile===person.id,amount=kind==='ENGINEERING'?'50':'150',section={kind,state:'DRAFT',hasConfiguration:true,currentRatePercent:'5',ratePercent:'5',unitPrice:'1000',price:'1000',quantity:3,productTotal:'3000',calculationVersion:4,productCurrency:'BYN',payrollCurrency:null,total:amount,members:own?[{userId:person.id,name:person.name,amount}]:[],ownMember:own?{userId:person.id,name:person.name,amount}:null,revision:1,canManage,canTransfer:false,legacyPaidSummary:null,skippedSnapshot:null,transferCandidates:[],assignee:{userId:person.id,name:person.name,active:true,eligible:true},recipientCandidates:[{userId:person.id,name:person.name}]};return <SinglePercentageRow key={kind} productId="p" kind={kind} section={section} assignedEngineerId="e" canManage={canManage} canViewAll={canManage} candidates={[{...person,active:true}]}/>;})}</main>;}
+function Percentages(){
+ const people = {ENGINEERING:{id:'e',name:'Инженер',roles:['ENGINEER']},ASSEMBLY:{id:'w',name:'Сборщик',roles:['WORKER']},INSTALLATION:{id:'i',name:'Монтажник',roles:['MOUNTER']}};
+ const profile = window.__profile, canManage = profile === 'manager';
+ return <main className="space-y-4 p-4">{Object.entries(people).map(([kind, person]) => {
+  const amount = kind === 'ENGINEERING' ? '50' : '150';
+  const former = profile === 'former' && kind === 'ENGINEERING';
+  const ownMember = former ? {userId:'former',name:'Прежний инженер',amount:'125.50'} :
+   profile === person.id ? {userId:person.id,name:person.name,amount} : null;
+  const section = {kind,state:former?'SETTLED':'DRAFT',hasConfiguration:true,currentRatePercent:'5',ratePercent:'5',
+   unitPrice:'1000',price:'1000',quantity:3,productTotal:'3000',calculationVersion:4,productCurrency:'BYN',payrollCurrency:null,
+   total:amount,members:[],ownMember,revision:1,canManage,canTransfer:false,legacyPaidSummary:null,skippedSnapshot:null,transferCandidates:[],
+   assignee:{userId:person.id,name:person.name,active:true,eligible:true},recipientCandidates:[{userId:person.id,name:person.name}]};
+  return <SinglePercentageRow key={kind} productId="p" kind={kind} section={section} assignedEngineerId="e"
+   canManage={canManage} canViewAll={canManage} candidates={[{...person,active:true}]}/>;
+ })}</main>;
+}
 createRoot(document.getElementById('root')).render(window.__mode==='percentage'?<Percentages/>:<ProjectInlineProvider projectId="project" stage="LEAD" pricingProjection={null} initial={{title:"Order",clientId:"a",managerId:null,address:"HISTORIC PROJECT ADDRESS",delivery:null,unloading:null,installation:null,"client.phone":"100","client.address":"Client A"}}><OverviewTab project={{id:"project",number:"1",stage:"LEAD",stageChangedAt:new Date(0),createdAt:new Date(0),currency:"BYN",refusalReason:null,refusalComment:null,reclamationReason:null,reclamationDescription:null,reclamationFault:null}} createdByName={null} canManage={window.__canManage} showAmount={false} clients={[{id:"a",label:"Client A",phone:"100",address:"Client A"},{id:"b",label:"Client B",phone:"200",address:"Client B"}]} managers={[]} productEngineers={[]} doneAt={null}/></ProjectInlineProvider>);
 `,resolveDir:web,loader:'tsx'},bundle:true,write:false,platform:'browser',format:'iife',jsx:'automatic',tsconfig:path.join(web,'tsconfig.json'),define:{'process.env.NODE_ENV':'"production"'},plugins:[{name:'boundaries',setup(b){
 b.onResolve({filter:/^(next\/navigation|sonner|@\/components\/(project-cover|project-stage-control|product-inline-provider)|@\/lib\/independent-(project|product-percentage)-action|@\/server\/(clients|product-percentage-pay)\/actions)$/},args=>({path:args.path,namespace:'boundary'}));
@@ -105,10 +120,15 @@ test('real percentage rows preserve live draft, step, late ACK, retry and confli
  },'manager',viewport);
 });
 
-test('real percentage readonly rows show only own payout without controls or writes',async()=>{
- for(const profile of ['e','w','i','stranger'])await withContacts(false,async page=>{
+test('real percentage readonly rows show only own accrual without controls or writes',async()=>{
+ for(const profile of ['e','w','i','former','stranger'])await withContacts(false,async page=>{
   assert.equal(await page.locator('[data-single-percentage-kind]').count(),3);assert.equal(await page.locator('input').count(),0);
   const text=await page.locator('main').innerText();assert.equal(text.includes('Процент, %'),false);assert.doesNotMatch(text.replace(/\p{White_Space}/gu,''),/1000|3000/);assert.equal((text.match(/Оплата:/g)??[]).length,Number(profile!=='stranger'));
+  if(profile==='former'){
+   const row=await page.locator('[data-single-percentage-kind="ENGINEERING"]').innerText();
+   assert.match(row,/Инженер\s+·\s+Прежний инженер\s+Оплата:\s+125,5\s*BYN/);
+   assert.doesNotMatch(text,/Начислено вам/);
+  }
   await page.keyboard.press('Enter');await page.keyboard.press('Tab');assert.equal(await page.evaluate(()=>window.__percentageCalls.length),0);
  },profile,{width:360,height:800});
 });

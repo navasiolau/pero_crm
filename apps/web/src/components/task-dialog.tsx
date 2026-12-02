@@ -66,6 +66,7 @@ export function TaskDialog({
   task,
   workers,
   canEdit,
+  showRewardPlaceholder = true,
   open,
   onOpenChange,
   projectTasks = [],
@@ -74,6 +75,7 @@ export function TaskDialog({
   task: TaskDetails | null;
   workers: { id: string; name: string; hint?: string }[];
   canEdit: boolean;
+  showRewardPlaceholder?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   projectTasks?: { id: string; title: string; status: TaskStatus }[];
@@ -409,10 +411,10 @@ export function TaskDialog({
                   <div>{ownQuantity.replace(".", ",")} ед.</div>
                 </div>
               ) : null}
-              <div>
+              {showRewardPlaceholder || task.rewardAmount != null ? <div>
                 <div className="text-xs text-muted-foreground">Вознаграждение</div>
                 <div>{ownAmount}</div>
-              </div>
+              </div> : null}
             </div>
             {task.dependencies.length > 0 ? (
               <div>

@@ -2,7 +2,7 @@ import {liveProjectWhere,liveProductWhere,liveChildWhere,liveTaskWhere,liveWorkW
 import type { Prisma, ProductStatus, Role } from "@prisma/client";
 import { FIELD_ROLES, MANAGER_ROLES, hasAnyRole, hasRole, hasWorkCoordinator } from "@/lib/roles";
 import { canAccessProductDraft, canViewProductDrafts, type ProductDraftAccessContext } from "@/lib/product-drafts";
-import { fieldProductStatuses } from "@/lib/field-product-visibility";
+import { fieldProductReadStatuses, fieldProductStatuses, lateProductDetailStatuses } from "@/lib/field-product-visibility";
 import { ENGINEER_PRODUCT_STATUSES, ENGINEER_PROJECT_STAGES } from "@/lib/engineering-read-access";
 
 export type VisibilityActor = { id: string; roles: Role[]; engineeringParticipantProductIds?: string[];
@@ -37,20 +37,20 @@ export function engineeringGlobalReadWhere(actor: VisibilityActor): Prisma.Produ
   } : { id: { in: [] } }] };
 }
 
-function productReadWhereGrants(actor: VisibilityActor): Prisma.ProductWhereInput {
+function productReadWhereGrants(actor: VisibilityActor, fieldStatuses: ProductStatus[]): Prisma.ProductWhereInput {
   if (hasFullProjectVisibility(actor)) return {};
   const grants: Prisma.ProductWhereInput[] = [];
   if (hasRole(actor.roles, "ENGINEER")) grants.push(engineeringGlobalReadWhere(actor));
-  if (hasAnyRole(actor.roles, FIELD_ROLES)) grants.push({ status: { in: fieldProductStatuses(actor.roles) } });
+  if (fieldStatuses.length) grants.push({ status: { in: fieldStatuses } });
   return { OR: grants };
 }
 
-function projectReadWhereGrants(actor: VisibilityActor): Prisma.ProjectWhereInput {
+function projectReadWhereGrants(actor: VisibilityActor, fieldStatuses: ProductStatus[]): Prisma.ProjectWhereInput {
   if (hasFullProjectVisibility(actor)) return {};
   const grants: Prisma.ProjectWhereInput[] = [];
   if (hasRole(actor.roles, "ENGINEER")) grants.push(engineeringProjectReadWhere(actor));
-  if (hasAnyRole(actor.roles, FIELD_ROLES)) grants.push({ OR: [
-    { products: { some: { AND: [liveProductWhere, { status: { in: fieldProductStatuses(actor.roles) } }] } } },
+  if (fieldStatuses.length) grants.push({ OR: [
+    { products: { some: { AND: [liveProductWhere, { status: { in: fieldStatuses } }] } } },
     { products: { none: {} }, tasks: { some: { deletedAt: null, assigneeId: actor.id, productId: null } } },
   ] });
   return { OR: grants };
@@ -161,12 +161,12 @@ function taskVisibilityWhereGrants(actor: VisibilityActor): Prisma.TaskWhereInpu
   // Ответственный читает обычные задачи только уже доступных ему изделий; execution grant отдельный.
   if (hasWorkCoordinator(actor.roles)) grants.push({
     work: { paymentKind: "LEGACY", stagePayPoolId: null, poolWeightUnits: null },
-    product: productVisibilityWhere(actor),
+    product: operationalProductWhere(actor),
   });
   if (hasAnyRole(actor.roles, FIELD_ROLES)) grants.push({
     assigneeId: actor.id, OR: [
       { product: { status: { in: fieldProductStatuses(actor.roles) } } },
-      { productId: null, project: projectVisibilityWhere(actor) },
+      { productId: null, project: operationalProjectWhere(actor) },
     ],
   });
   return grants.length ? { OR: grants } : { id: { in: [] } };
@@ -182,7 +182,7 @@ function taskExecutionWhereGrants(actor: VisibilityActor): Prisma.TaskWhereInput
   // сама по себе не добавляет задач, а сочетание сохраняет независимые права.
   if (hasAnyRole(actor.roles, FIELD_ROLES)) grants.push({ assigneeId: actor.id, OR: [
     { product: { status: { in: fieldProductStatuses(actor.roles) } } },
-    { productId: null, project: projectVisibilityWhere(actor) },
+    { productId: null, project: operationalProjectWhere(actor) },
   ] });
   if (hasRole(actor.roles, "ENGINEER")) grants.push({ assigneeId: actor.id, product: { engineerId: actor.id, status: "DESIGN" } });
   return grants.length ? { OR: grants } : { id: { in: [] } };
@@ -195,7 +195,7 @@ function assignedWorkVisibilityWhereGrants(actor: VisibilityActor): Prisma.WorkW
   if (hasAnyRole(actor.roles, FIELD_ROLES)) grants.push({
     tasks: { some: { deletedAt: null, assigneeId: actor.id } }, OR: [
       { product: { status: { in: fieldProductStatuses(actor.roles) } } },
-      { productId: null, project: projectVisibilityWhere(actor) },
+      { productId: null, project: operationalProjectWhere(actor) },
     ],
   });
   return grants.length ? { OR: grants } : { id: { in: [] } };
@@ -204,7 +204,7 @@ function assignedWorkVisibilityWhereGrants(actor: VisibilityActor): Prisma.WorkW
 /** Каждый указанный контекст файла должен проходить производственную матрицу. */
 function fieldFileWhere(actor: VisibilityActor): Prisma.FileWhereInput {
   const product: Prisma.ProductWhereInput = {
-    AND: [liveProductWhere, { status: { in: fieldProductStatuses(actor.roles) } }],
+    AND: [liveProductWhere, { status: { in: fieldProductReadStatuses(actor.roles) } }],
   };
   const task: Prisma.TaskWhereInput = { AND: [liveTaskWhere, { product }] };
   return {
@@ -300,16 +300,41 @@ export function productAssignmentWriteWhere(actor: VisibilityActor): Prisma.Prod
   return { AND: [liveProductWhere, productDraftVisibilityWhere(actor), { OR: grants }] };
 }
 
-export function productVisibilityWhere(actor:VisibilityActor):Prisma.ProductWhereInput {return {AND:[liveProductWhere,productDraftVisibilityWhere(actor),productReadWhereGrants(actor)]};}
+export function productVisibilityWhere(actor: VisibilityActor): Prisma.ProductWhereInput {
+  return { AND: [liveProductWhere, productDraftVisibilityWhere(actor), productReadWhereGrants(actor, fieldProductReadStatuses(actor.roles))] };
+}
 
-export function projectVisibilityWhere(actor:VisibilityActor):Prisma.ProjectWhereInput {return {AND:[liveProjectWhere,projectReadWhereGrants(actor)]};}
+export function projectVisibilityWhere(actor: VisibilityActor): Prisma.ProjectWhereInput {
+  return { AND: [liveProjectWhere, projectReadWhereGrants(actor, fieldProductReadStatuses(actor.roles))] };
+}
+
+/** Для команд и рабочих экранов используется область производственных операций. */
+export function operationalProductWhere(actor: VisibilityActor): Prisma.ProductWhereInput {
+  return { AND: [liveProductWhere, productDraftVisibilityWhere(actor), productReadWhereGrants(actor, fieldProductStatuses(actor.roles))] };
+}
+
+export function operationalProjectWhere(actor: VisibilityActor): Prisma.ProjectWhereInput {
+  return { AND: [liveProjectWhere, projectReadWhereGrants(actor, fieldProductStatuses(actor.roles))] };
+}
+
+export function lateProductDetailsWhere(actor: VisibilityActor): Prisma.ProductWhereInput {
+  return { AND: [productVisibilityWhere(actor), { status: { in: lateProductDetailStatuses(actor.roles) } }] };
+}
+
+export function productCardTaskWhere(actor: VisibilityActor): Prisma.TaskWhereInput {
+  return { AND: [liveTaskWhere, { product: lateProductDetailsWhere(actor) }] };
+}
+
+export function productCardWorkWhere(actor: VisibilityActor): Prisma.WorkWhereInput {
+  return { OR: [workVisibilityWhere(actor), { AND: [liveWorkWhere, { product: lateProductDetailsWhere(actor) }] }] };
+}
 
 export function taskVisibilityWhere(actor:VisibilityActor):Prisma.TaskWhereInput {return {AND:[liveTaskWhere,draftChildVisibilityWhere(actor),taskVisibilityWhereGrants(actor)]};}
 
 export function taskExecutionWhere(actor:VisibilityActor):Prisma.TaskWhereInput {return {AND:[liveTaskWhere,draftChildVisibilityWhere(actor),taskExecutionWhereGrants(actor)]};}
 
 export function workVisibilityWhere(actor:VisibilityActor):Prisma.WorkWhereInput {return {AND:[liveWorkWhere,draftChildVisibilityWhere(actor),(hasAnyRole(actor.roles,FIELD_ROLES)||hasWorkCoordinator(actor.roles))&&!hasFullProjectVisibility(actor)
- ? {OR:[assignedWorkVisibilityWhere(actor),{paymentKind:"LEGACY",stagePayPoolId:null,poolWeightUnits:null,product:hasWorkCoordinator(actor.roles)?productVisibilityWhere(actor):{status:{in:fieldProductStatuses(actor.roles)}}}]} : assignedWorkVisibilityWhereGrants(actor)]};}
+ ? {OR:[assignedWorkVisibilityWhere(actor),{paymentKind:"LEGACY",stagePayPoolId:null,poolWeightUnits:null,product:hasWorkCoordinator(actor.roles)?operationalProductWhere(actor):{status:{in:fieldProductStatuses(actor.roles)}}}]} : assignedWorkVisibilityWhereGrants(actor)]};}
 
 export function fileVisibilityWhere(actor:VisibilityActor):Prisma.FileWhereInput {return {AND:[{deletedAt:null},liveChildWhere,draftFileVisibilityWhere(actor),
   // Используемая другой обложкой управляемая копия сохраняет доступ до снятия последней ссылки.

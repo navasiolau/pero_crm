@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { hasWorkCoordinator } from "@/lib/roles";
-import { productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
+import { operationalProductWhere, resolveVisibilityActor } from "@/server/access/visibility";
 import { liveTaskWhere, liveProductWhere } from "@/server/access/live-entities";
 import { lockProjectRow } from "@/server/projects/lock";
 import { lockProductRow } from "@/server/products/quantity-core";
@@ -36,7 +36,7 @@ async function context(tx: Prisma.TransactionClient, actorId: string, taskId: st
   await tx.$queryRaw`SELECT id FROM "Work" WHERE id=${reference.workId} FOR UPDATE`;
   await tx.$queryRaw`SELECT id FROM "Task" WHERE id=${taskId} FOR UPDATE`;
   const visibility = await resolveVisibilityActor(tx, actor);
-  const product = await tx.product.findFirst({ where: { ...liveProductWhere, id: reference.productId, projectId: reference.projectId, AND: [productVisibilityWhere(visibility)] },
+  const product = await tx.product.findFirst({ where: { ...liveProductWhere, id: reference.productId, projectId: reference.projectId, AND: [operationalProductWhere(visibility)] },
     select: { id: true, projectId: true, engineerId: true, status: true } });
   if (!product) fail("Задача не найдена или недоступна", "forbidden");
   const task = await tx.task.findFirst({ where: { ...liveTaskWhere, id: taskId, productId: product.id, projectId: product.projectId, workId: reference.workId },

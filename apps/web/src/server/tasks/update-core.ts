@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import type { DomainActor } from "@/server/actor";
 import { writeChangeLogInTransaction } from "@/server/changelog/writer";
-import { productVisibilityWhere, taskVisibilityWhere } from "@/server/access/visibility";
+import { operationalProductWhere, taskVisibilityWhere } from "@/server/access/visibility";
 import { liveTaskWhere, liveWorkWhere, liveProductWhere, activeTaskDependencyWhere } from "@/server/access/live-entities";
 import { assertProjectMoneyCurrency } from "@/lib/internal-currency";
 import { allocatedWorkQuantity, quantityAtoms, quantityFromAtoms } from "@/lib/work-shares";
@@ -181,7 +181,7 @@ export async function updateTaskInTransaction(tx: Prisma.TransactionClient, acto
   let product = data.productId === null ? null : task.product;
   if (data.productId) {
     product = await tx.product.findFirst({
-      where: {...liveProductWhere, id: data.productId, projectId: task.project.id, AND: [productVisibilityWhere(actor)] },
+      where: {...liveProductWhere, id: data.productId, projectId: task.project.id, AND: [operationalProductWhere(actor)] },
       select: { id:true,number:true,engineerId: true, status: true, projectId: true },
     });
     if (!product) return { ok: false as const, error: "Изделие не найдено в этом проекте" };
@@ -197,7 +197,7 @@ export async function updateTaskInTransaction(tx: Prisma.TransactionClient, acto
   const effectiveWorkId=data.workId===undefined?task.workId:data.workId;
   if(!nextProductId||!effectiveWorkId||!nextAssigneeId)return {ok:false as const,error:'Выберите изделие, работу и одного исполнителя'};
   if(!engineering){
-    const currentProduct=await tx.product.findFirst({where:{...liveProductWhere,id:nextProductId,projectId:task.projectId,AND:[productVisibilityWhere(actor)]},select:{id:true}});
+    const currentProduct=await tx.product.findFirst({where:{...liveProductWhere,id:nextProductId,projectId:task.projectId,AND:[operationalProductWhere(actor)]},select:{id:true}});
     const currentWork=await tx.work.findUnique({where:{...liveWorkWhere,id:effectiveWorkId},select:{projectId:true,productId:true,priceSnapshot:true,paymentKind:true}});
     if(!currentProduct||!currentWork||currentWork.projectId!==task.projectId||currentWork.productId!==nextProductId)return {ok:false as const,error:'Выберите работу этого живого изделия'};
     const frozenSnapshot=task.allocationGroupId&&effectiveWorkId===task.workId&&nextProductId===task.productId&&nextAssigneeId===task.assigneeId;

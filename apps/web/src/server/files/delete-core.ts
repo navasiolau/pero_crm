@@ -1,5 +1,5 @@
 import {Prisma} from "@prisma/client";
-import {fileVisibilityWhere,projectVisibilityWhere,resolveVisibilityActor,type VisibilityActor} from "../access/visibility";
+import {fileVisibilityWhere,operationalProjectWhere,resolveVisibilityActor,type VisibilityActor} from "../access/visibility";
 import {mayDeleteStoredFile} from "./delete-permission";
 import {lockFileStorageBinding} from "./storage-binding-fence";
 import {fileDeleteEventId,type FileDeleteStorageIdentity,type FileDeleteRequest,type FileDeleteResult} from "./delete-contract";
@@ -20,7 +20,7 @@ export async function deleteOrdinaryFileCore(tx:Prisma.TransactionClient,identit
   const context=saved.context,result=saved.result;
   if(!context||typeof context!=="object"||Array.isArray(context)||typeof context.projectId!=="string"||(context.productId!==null&&typeof context.productId!=="string")||(context.taskId!==null&&typeof context.taskId!=="string")||(context.uploadedById!==null&&typeof context.uploadedById!=="string")||!result||typeof result!=="object"||Array.isArray(result)||result.ok!==true||result.fileId!==input.fileId||result.clientMutationId!==input.clientMutationId)throw Error("FILE_DELETE_RECEIPT_INVALID");
   const fileContext={projectId:context.projectId,productId:context.productId,taskId:context.taskId,uploadedById:context.uploadedById};
-  if(!await tx.project.findFirst({where:{AND:[{id:context.projectId},projectVisibilityWhere(actor)]},select:{id:true}})||!await mayDeleteStoredFile(tx,actor,fileContext))return failure("Недостаточно прав");
+  if(!await tx.project.findFirst({where:{AND:[{id:context.projectId},operationalProjectWhere(actor)]},select:{id:true}})||!await mayDeleteStoredFile(tx,actor,fileContext))return failure("Недостаточно прав");
   if(await tx.file.findUnique({where:{id:input.fileId,deletedAt:null},select:{id:true}}))return failure("Удаление файла уже отменено");
   return{ok:true,fileId:input.fileId,clientMutationId:input.clientMutationId,projectId:context.projectId,productId:context.productId,repeated:true};
  }

@@ -1,5 +1,5 @@
 import {ordinaryFileListView, type OrdinaryFileForList} from "@/server/files/list-view";
-import {taskWorkspaceEligibility,taskReward,type TaskWorkspaceScope} from './workspace-contract';
+import {taskWorkspaceBindings,taskWorkspaceEligibility,taskReward,type TaskWorkspaceScope} from './workspace-contract';
 import {maskTaskPaymentRead} from "@/server/access/production-read-projection";
 import {canViewProductMoney} from "@/lib/product-financial-access";
 import type {Prisma} from '@prisma/client';
@@ -11,7 +11,7 @@ import { activeTaskDependencyWhere } from "@/server/access/live-entities";
 import { prisma } from "@/lib/prisma";
 import type { TaskDetails } from "@/lib/task-details";
 import type { ProductStatus } from "@prisma/client";
-import { fileVisibilityWhere, taskVisibilityWhere, workVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
+import { fileVisibilityWhere, taskExecutionWhere, taskVisibilityWhere, workVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
 import { FULL_SHARE_UNITS, personalQuantity, taskPieceAmount } from "@/lib/work-shares";
 import { INTERNAL_CURRENCY } from "@/lib/internal-currency";
 import { hasWorkCoordinator } from "@/lib/roles";
@@ -19,6 +19,7 @@ import { canSplitTask } from "./share-policy";
 import { canTransferPiecework, ordinaryPieceworkBinding } from "@/lib/piecework-policy";
 import { canReassignOrdinaryTask } from "./task-reassignment-policy";
 import { getEngineeringTaskPreview } from "@/server/product-stage-pay/preview";
+import { readOwnTaskAccruals } from "@/server/payroll/product-accruals";
 
 // Общий select задачи для карточек/списков (§9: работа, зависимости, файлы).
 export const taskDetailsInclude = {
@@ -39,10 +40,10 @@ export const taskDetailsInclude = {
 } as const;
 
 // All nested contexts must obey the same actor policy as the outer task.
-export function taskDetailsIncludeFor(actor: VisibilityActor) {
+export function taskDetailsIncludeFor(actor: VisibilityActor, visibleWork = workVisibilityWhere(actor)) {
   return {
     ...taskDetailsInclude,
-    work: { ...taskDetailsInclude.work, where: workVisibilityWhere(actor) },
+    work: { ...taskDetailsInclude.work, where: visibleWork },
     files: { ...taskDetailsInclude.files, where: fileVisibilityWhere(actor) },
     dependencies: {
       ...taskDetailsInclude.dependencies,
@@ -89,9 +90,25 @@ type TaskWithIncludes = {
 export async function mapTaskDetails(
   tasks: TaskWithIncludes[],
   actor?: VisibilityActor,
+  productCard?: { id: string; projectId: string },
 ): Promise<TaskDetails[]> {
   if(actor)tasks=maskTaskPaymentRead(actor,tasks);
-  tasks=tasks.filter(task=>!!task.work&&!!task.product&&task.work.projectId===task.project.id&&task.work.productId===task.product.id);
+  tasks = tasks.filter(task => {
+    if (!task.product) return false;
+    if (productCard && (task.product.id !== productCard.id || task.project.id !== productCard.projectId)) return false;
+    if (productCard && task.workId === null) return true;
+    return task.work?.projectId === task.project.id && task.work.productId === task.product.id;
+  });
+  if (!tasks.length) return [];
+  const hideMoney = !!productCard && !!actor && !canViewProductMoney(actor.roles);
+  const taskIds = tasks.map(task => task.id);
+  const [operationalTasks, executableTasks, ownAccruals] = productCard && actor ? await Promise.all([
+    prisma.task.findMany({ where: { id: { in: taskIds }, AND: [taskWorkspaceBindings, taskVisibilityWhere(actor)] }, select: { id: true } }),
+    prisma.task.findMany({ where: { id: { in: taskIds }, AND: [taskExecutionWhere(actor)] }, select: { id: true } }),
+    hideMoney ? readOwnTaskAccruals(prisma, actor.id, productCard, taskIds) : null,
+  ]) : [null, null, null];
+  const operationalIds = operationalTasks && new Set(operationalTasks.map(task => task.id));
+  const executableIds = executableTasks && new Set(executableTasks.map(task => task.id));
   const userIds = [
     ...new Set(
       tasks
@@ -106,10 +123,10 @@ export async function mapTaskDetails(
       })
     : [];
   const userNames = new Map(users.map((user) => [user.id, user.name]));
-  const ungroupedSetting = tasks.some((task) => task.work?.paymentKind === "LEGACY" && !task.allocationGroup)
+  const ungroupedSetting = !hideMoney && tasks.some((task) => task.work?.paymentKind === "LEGACY" && !task.allocationGroup)
     ? (await prisma.orgSetting.findUnique({ where: { key: "payrollCurrency" } }))?.value ?? INTERNAL_CURRENCY : null;
   const currency = ungroupedSetting === INTERNAL_CURRENCY ? INTERNAL_CURRENCY : null;
-  const engineeringProductIds = [...new Set(tasks.filter((task) => task.work?.paymentKind === "ENGINEERING").flatMap((task) => task.product ? [task.product.id] : []))];
+  const engineeringProductIds = hideMoney ? [] : [...new Set(tasks.filter((task) => task.work?.paymentKind === "ENGINEERING").flatMap((task) => task.product ? [task.product.id] : []))];
   const previews = new Map<string, Awaited<ReturnType<typeof getEngineeringTaskPreview>>>();
   const previewErrors = new Map<string, string>();
   await Promise.all(engineeringProductIds.map(async (productId) => {
@@ -124,6 +141,8 @@ export async function mapTaskDetails(
     const percentageWork = engineering || task.work?.paymentKind === "INSTALLATION";
     const canSeePayment=!actor||canViewProductMoney(actor.roles)||task.assigneeId===actor.id;
     const preview = canSeePayment&&engineering && task.product ? previews.get(task.product.id)?.get(task.id) : undefined;
+    const canOperate = operationalIds?.has(task.id) ?? true;
+    const ownAccrual = ownAccruals?.get(task.id) ?? null;
     const allocation = {
       quantity: task.work && task.quantity !== null && task.quantity !== undefined ? String(task.quantity) : null,
       executorShare: String(task.executorShare ?? 1), allocationGroupId: task.allocationGroupId ?? null,
@@ -140,28 +159,33 @@ export async function mapTaskDetails(
     requiresPhoto: task.requiresPhoto,
     workId: task.work?.id ?? null,
     workTitle: task.work?.title ?? null,
-    workTotal: percentageWork || task.work?.total === null || task.work?.total === undefined ? null : String(task.work.total),
-    workPriceSnapshot: percentageWork || task.work?.priceSnapshot === null || task.work?.priceSnapshot === undefined ? null : String(task.work.priceSnapshot),
+    workTotal: hideMoney || percentageWork || task.work?.total == null ? null : String(task.work.total),
+    workPriceSnapshot: hideMoney || percentageWork || task.work?.priceSnapshot == null ? null : String(task.work.priceSnapshot),
     quantity: task.quantity ? String(task.quantity) : null,
     allocationGroupId: allocation.allocationGroupId,
-    shareUnits: allocation.shareUnits,
-    shareAmount: percentageWork ? null : task.work && task.work.priceSnapshot !== null && task.work.priceSnapshot !== undefined ? taskPieceAmount(allocation, String(task.work.priceSnapshot)) : null,
-    ...(percentageWork?{rewardAmount:preview?.settled?preview.amount:null,rewardCurrency:preview?.settled?preview.currency:null,rewardSource:preview?.settled&&preview.amount!==null?'FROZEN_TASK_SNAPSHOT' as const:'UNAVAILABLE' as const}:taskReward(allocation,task.work?.priceSnapshot==null?null:String(task.work.priceSnapshot),task.work?task.allocationGroup?task.allocationGroup.currency:currency:null)),
-    shareCurrency: percentageWork ? null : task.work ? task.allocationGroup ? task.allocationGroup.currency : currency : null,
+    shareUnits: hideMoney ? undefined : allocation.shareUnits,
+    shareAmount: hideMoney || percentageWork || task.work?.priceSnapshot == null ? null : taskPieceAmount(allocation, String(task.work.priceSnapshot)),
+    ...(hideMoney
+      ? { rewardAmount: ownAccrual, rewardCurrency: ownAccrual === null ? null : "BYN", rewardSource: ownAccrual === null ? "UNAVAILABLE" as const : "FROZEN_TASK_SNAPSHOT" as const }
+      : percentageWork ? { rewardAmount: preview?.settled ? preview.amount : null, rewardCurrency: preview?.settled ? preview.currency : null,
+        rewardSource: preview?.settled && preview.amount !== null ? "FROZEN_TASK_SNAPSHOT" as const : "UNAVAILABLE" as const }
+      : taskReward(allocation, task.work?.priceSnapshot == null ? null : String(task.work.priceSnapshot), task.work ? task.allocationGroup ? task.allocationGroup.currency : currency : null)),
+    shareCurrency: hideMoney || percentageWork ? null : task.work ? task.allocationGroup ? task.allocationGroup.currency : currency : null,
     paymentKind: task.work?.paymentKind ?? "LEGACY",
-    physicalShareUnits: allocation.shareUnits,
-    stageShareUnits: engineering ? task.stageShareUnits ?? null : null,
+    physicalShareUnits: hideMoney ? undefined : allocation.shareUnits,
+    stageShareUnits: !hideMoney && engineering ? task.stageShareUnits ?? null : null,
     previewAmount: preview?.amount ?? null,
     previewCurrency: preview?.currency ?? null,
-    previewReason: engineering && !preview ? previewErrors.get(task.product?.id ?? "") ?? "Задайте цену, ставку и полное распределение фонда" : null,
+    previewReason: !hideMoney && engineering && !preview ? previewErrors.get(task.product?.id ?? "") ?? "Задайте цену, ставку и полное распределение фонда" : null,
     settledSource: preview?.settled ?? false,
     personalQuantity: personalQuantity(allocation),
     splitRevision: task.splitRevision ?? 0,
-    canSplit: actor ? canSplitTask(actor, { ...task, paidCount: task._count?.payrollEntries ?? 0 }) : false,
-    canTransferPiecework: !!actor && !!task.work && ordinaryPieceworkBinding(task.work) && canTransferPiecework(actor, task) &&
+    canExecute: executableIds ? canOperate && executableIds.has(task.id) : undefined,
+    canSplit: !!actor && canOperate && canSplitTask(actor, { ...task, paidCount: task._count?.payrollEntries ?? 0 }),
+    canTransferPiecework: !!actor && canOperate && !!task.work && ordinaryPieceworkBinding(task.work) && canTransferPiecework(actor, task) &&
       (hasWorkCoordinator(actor.roles) || task._count?.payrollEntries === 0) && task._count?.stageSettlementShares === 0 && !task.physicalOnlyShare && task.stageShareUnits == null &&
       (!task.allocationGroupId || task.allocationGroup?.budgetSource === "TASK_FIXED"),
-    canReassignOrdinaryTask: !!actor && canReassignOrdinaryTask(actor.roles, { ...task, productId: task.product?.id ?? null, projectId: task.project.id }) &&
+    canReassignOrdinaryTask: !!actor && canOperate && canReassignOrdinaryTask(actor.roles, { ...task, productId: task.product?.id ?? null, projectId: task.project.id }) &&
       task._count?.stageSettlementShares === 0,
     dependencies: task.dependencies.map((edge) => ({
       id: edge.dependsOn.id,

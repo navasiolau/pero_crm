@@ -1869,6 +1869,8 @@ test("work/field-edit-self-assignment-CAS-current-roles-and-preserved-facts", as
   const production = await rows.product("field-production", project.id, { status: "PRODUCTION", quantity: 2 });
   const storage = await rows.product("field-storage", project.id, { status: "STORAGE", quantity: 2 });
   const installation = await rows.product("field-installation", project.id, { status: "INSTALLATION", quantity: 2 });
+  const done = await rows.product("field-done", project.id, { status: "DONE", quantity: 2 });
+  await tx.work.create({ data: { projectId: project.id, productId: done.id, title: "Завершённая работа", quantity: 2, priceSnapshot: 10, total: 20 } });
   const first = await tx.priceItem.create({ data: { name: "Первая", unit: "шт", price: "10" } });
   const next = await tx.priceItem.create({ data: { name: "Следующая", unit: "м.п.", price: "20" } });
   const create = { projectId: project.id, productId: storage.id, priceItemId: first.id, quantityPerUnit: 5, clientMutationId: randomUUID() };
@@ -1954,29 +1956,46 @@ test("work/field-edit-self-assignment-CAS-current-roles-and-preserved-facts", as
   await assert.rejects(run(actorOf(revoked), priceDatabase, () => priceActions.updatePriceItem(createdPrice.id!, { ...priceInput, price: 999 })), /Недостаточно прав/);
   assert.equal(priceTransactions, 2, "REVOKED_PRICE_ACTION_MUST_NOT_START_TRANSACTION");
   assert.equal((await tx.priceItem.findUniqueOrThrow({ where: { id: createdPrice.id } })).price.toString(), "125");
-  for (const [actor, statuses] of [[actors[0], ["PRODUCTION", "STORAGE"]], [actors[1], ["INSTALLATION"]], [actors[2], ["PRODUCTION", "STORAGE", "INSTALLATION"]]] as [DomainActor, ProductStatus[]][]) {
-    for (const product of [production, storage, installation]) {
+  for (const [actor, statuses, operationStatuses] of [
+    [actors[0], ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"], ["PRODUCTION", "STORAGE"]],
+    [actors[1], ["STORAGE", "INSTALLATION", "DONE"], ["INSTALLATION"]],
+    [actors[2], ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"], ["PRODUCTION", "STORAGE", "INSTALLATION"]],
+  ] as [DomainActor, ProductStatus[], ProductStatus[]][]) {
+    for (const product of [production, storage, installation, done]) {
       const work = await tx.work.findFirstOrThrow({ where: { productId: product.id } });
       const assigned = await tx.task.create({ data: { projectId: project.id, productId: product.id, workId: work.id, assigneeId: actor.id, title: "Назначение не расширяет статусы", quantity: "1" } });
       await tx.file.create({ data: { projectId: project.id, productId: product.id, taskId: assigned.id, fileName: "field.pdf", storedName: randomUUID(), mimeType: "application/pdf", size: 1, uploadedById: actor.id } });
     }
     const resolved = await visibility.resolveVisibilityActor(tx, actor);
     const selected = await tx.product.findMany({ where: { AND: [{ projectId: project.id }, visibility.productVisibilityWhere(resolved)] }, select: { id: true }, orderBy: { id: "asc" } });
-    assert.deepEqual(selected.map(row => row.id), [production, storage, installation].filter(row => statuses.includes(row.status)).map(row => row.id).sort());
-    assert.equal(await tx.task.count({ where: { AND: [{ projectId: project.id, product: { status: { notIn: statuses } } }, visibility.taskExecutionWhere(resolved)] } }), 0);
-    assert.equal(await tx.work.count({ where: { AND: [{ projectId: project.id, product: { status: { notIn: statuses } } }, visibility.workVisibilityWhere(resolved)] } }), 0);
+    assert.deepEqual(selected.map(row => row.id), [production, storage, installation, done].filter(row => statuses.includes(row.status)).map(row => row.id).sort());
+    assert.equal(await tx.task.count({ where: { AND: [{ projectId: project.id, product: { status: { notIn: operationStatuses } } }, visibility.taskExecutionWhere(resolved)] } }), 0);
+    assert.equal(await tx.work.count({ where: { AND: [{ projectId: project.id, product: { status: { notIn: operationStatuses } } }, visibility.workVisibilityWhere(resolved)] } }), 0);
     assert.equal(await tx.file.count({ where: { AND: [{ projectId: project.id, OR: [{ product: { status: { notIn: statuses } } }, { task: { product: { status: { notIn: statuses } } } }] }, visibility.fileVisibilityWhere(resolved)] } }), 0);
+    await run(actor, tx, async () => {
+      const card = await productQueries.getProductFor(actor.id, actor.roles, done.id);
+      assert.ok(card?.files.length && card.tasks.length && card.works.length);
+      assert.ok(card.works.every(work => work.total === null && work.priceSnapshot === null));
+      const taskViews = await taskQueries.mapTaskDetails(card.tasks, resolved, done);
+      assert.ok(taskViews.every(task => !task.canExecute && task.rewardAmount === null && task.shareUnits === undefined));
+    });
   }
   const engineer = await rows.user("privacy-assigned-engineer", ["ENGINEER"]);
-  const paidProduct = await rows.product("privacy-shares", project.id, { status: "PRODUCTION", quantity: 3, expectedPrice: "1000", initialPrice: "1200", engineerId: engineer.id, assemblerId: worker.id, mounterId: mounter.id });
+  const replacement = await rows.user("privacy-replacement-engineer", ["ENGINEER"]);
+  const paidProduct = await rows.product("privacy-shares", project.id, { status: "DONE", quantity: 3, expectedPrice: "1000", initialPrice: "1200", engineerId: replacement.id, assemblerId: worker.id, mounterId: mounter.id });
   await tx.productPercentageConfig.createMany({ data: (["ENGINEERING", "ASSEMBLY", "INSTALLATION"] as const).map(kind => ({ productId: paidProduct.id, kind, ratePercent: "5", revision: 1 })) });
-  for (const [person, ownKind, amount, status] of [[engineer, "ENGINEERING", 50, "PRODUCTION"], [worker, "ASSEMBLY", 150, "PRODUCTION"], [mounter, "INSTALLATION", 150, "INSTALLATION"]] as const) {
-    await tx.product.update({ where: { id: paidProduct.id }, data: { status } });
+  const accruals = [[engineer, "ENGINEERING", 50], [worker, "ASSEMBLY", 150], [mounter, "INSTALLATION", 150]] as const;
+  await tx.payrollEntry.createMany({ data: accruals.map(([person, kind, amount]) => ({
+    userId: person.id, productId: paidProduct.id, projectId: project.id, scheme: `PRODUCT_PERCENT_${kind}`,
+    amount, bynAmount: amount, currency: "BYN", month: "2026-10",
+  })) });
+  for (const [person, ownKind, amount] of accruals) {
     const view = await percentageQueries.getProductPercentageView(actorOf(person), paidProduct.id, tx);
     for (const [kind, section] of Object.entries(view.sections)) {
       for (const key of ["price", "unitPrice", "productTotal", "ratePercent", "currentRatePercent"] as const) assert.equal(section[key], null);
-      assert.equal(Number(section.total), kind === ownKind ? amount : 0);
-      if (kind !== ownKind) assert.deepEqual(section.members, []);
+      assert.equal(section.total, kind === ownKind ? amount.toFixed(2) : null);
+      assert.deepEqual(section.members, []);
+      if (kind === ownKind) assert.deepEqual(section.ownMember, { userId: person.id, name: person.name, amount: amount.toFixed(2) });
     }
   }
   const manager = actorOf(await rows.user("privacy-manager", ["MANAGER"]));

@@ -31,6 +31,7 @@ export interface TaskDetails {
   settledSource?: boolean;
   personalQuantity?: string | null;
   splitRevision?: number;
+  canExecute?: boolean;
   canSplit?: boolean;
   canTransferPiecework?: boolean;
   canReassignOrdinaryTask?: boolean;

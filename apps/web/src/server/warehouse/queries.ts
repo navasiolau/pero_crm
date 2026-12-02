@@ -9,7 +9,7 @@ import { warehouseReadPositions, averagePrice } from './accounting';
 import {loadMovementReportDocumentSets} from './report-documents';
 import { materialDebt,decimalAtoms,decimalText } from "@/lib/product-quantity";
 import { canViewProductDrafts } from "@/lib/product-drafts";
-import { hasFullProjectVisibility, productVisibilityWhere, resolveVisibilityActor, type VisibilityActor } from "@/server/access/visibility";
+import { hasFullProjectVisibility, lateProductDetailsWhere, productVisibilityWhere, resolveVisibilityActor, type VisibilityActor } from "@/server/access/visibility";
 
 // ─── Склад: текущий баланс, неизменённая история и потребность ──
 // После операторского запуска количество и стоимость берутся из WarehouseBalance.
@@ -159,10 +159,10 @@ async function loadMovements(actor:VisibilityActor,filter:{materialId?:string;pr
  });
  return movementViews(rows,actor,database);
 }
-async function loadBatchMovements(productIds:string[],actor:VisibilityActor,database:Prisma.TransactionClient){
+async function loadBatchMovements(productIds:string[],actor:VisibilityActor,database:Prisma.TransactionClient,visibleProduct:Prisma.ProductWhereInput){
  const unrestricted=hasFullProjectVisibility(actor)&&canViewProductDrafts(actor.roles);
  const movementProductIds=unrestricted?productIds:(await database.product.findMany({
-  where:{AND:[{id:{in:productIds}},productVisibilityWhere(actor)]},select:{id:true},
+  where:{AND:[{id:{in:productIds}},visibleProduct]},select:{id:true},
  })).map(row=>row.id);
  if(!movementProductIds.length)return [];
  // Лимит относится к каждому изделию; INCOME исключается только после ранжирования и hydration.
@@ -188,17 +188,27 @@ function productGroups<T>(rows:readonly T[],key:(row:T)=>string|null){
 export async function getProjectMaterials(productId:string,actor:VisibilityActor,database:Prisma.TransactionClient=prisma):Promise<ProjectMaterialsData>{
  return (await getProjectMaterialsBatch([productId],actor,database))[0];
 }
+export async function getProductCardMaterials(productId: string, actor: VisibilityActor, database: Prisma.TransactionClient = prisma) {
+ if (hasAnyRole(actor.roles, OFFICE_ROLES)) return getProjectMaterials(productId, actor, database);
+ return (await readProjectMaterialsBatch([productId], actor, lateProductDetailsWhere(actor), database))[0];
+}
+
 export async function getProjectMaterialsBatch(productIds:readonly string[],actor:VisibilityActor,database:Prisma.TransactionClient=prisma):Promise<ProjectMaterialsData[]>{
  if(!productIds.length)return [];
  if(!hasAnyRole(actor.roles,OFFICE_ROLES))throw new Error("Недостаточно прав");
  actor=await resolveVisibilityActor(database,actor);
- const uniqueIds=[...new Set(productIds)],visibleProduct=productVisibilityWhere(actor);
+ return readProjectMaterialsBatch(productIds, actor, productVisibilityWhere(actor), database);
+}
+
+async function readProjectMaterialsBatch(productIds: readonly string[], actor: VisibilityActor,
+ visibleProduct: Prisma.ProductWhereInput, database: Prisma.TransactionClient): Promise<ProjectMaterialsData[]> {
+ const uniqueIds = [...new Set(productIds)];
  const [allRows,allMovements]=await Promise.all([
   database.projectMaterial.findMany({
    where:{deletedAt:null,productId:{in:uniqueIds},product:visibleProduct},orderBy:{createdAt:"asc"},
    include:{material:{select:{id:true,name:true,sku:true,measurementUnit:{select:{name:true}},purchasePrice:true}}},
   }),
-  loadBatchMovements(uniqueIds,actor,database),
+  loadBatchMovements(uniqueIds,actor,database,visibleProduct),
  ]);
  const needProducts=[...new Set(allRows.map(row=>row.productId))];
  // Сортировка выполняется отдельно для изделия, как у прежнего одиночного reader.

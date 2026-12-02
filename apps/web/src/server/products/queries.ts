@@ -1,10 +1,11 @@
-import {maskProductionRead,maskProductionWorkRead,maskTaskPaymentRead} from "@/server/access/production-read-projection";
+import {maskProductionRead,maskTaskPaymentRead} from "@/server/access/production-read-projection";
 import type { Prisma, ProductStatus, Role } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 import { PRODUCT_STATUSES } from "@/lib/product-statuses";
 import { activeListStatusValues, parseListFilterValue } from "@/lib/list-filter-values";
-import { engineeringParticipantProductIds, fileVisibilityWhere, productVisibilityWhere, resolveVisibilityActor, taskVisibilityWhere, workVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
+import { engineeringParticipantProductIds, fileVisibilityWhere, productCardTaskWhere, productCardWorkWhere, productVisibilityWhere, resolveVisibilityActor, taskVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
+import { canViewProductMoney } from "@/lib/product-financial-access";
 import { taskDetailsIncludeFor,taskWorkspaceWhere } from "@/server/tasks/queries";
 import { canManagePiecework, ordinaryPieceworkBinding } from "@/lib/piecework-policy";
 import { productSketchProjection } from "./sketch-projection";
@@ -299,15 +300,18 @@ export async function getProductFor(
       assembler: { select: { id: true, name: true, position: true, phone: true } },
       sketchFile: productSketchProjection(actor),
       tasks: {
-        where: await taskWorkspaceWhere(actor,{productKey:key}),
-        include: taskDetailsIncludeFor(actor),
+        where: { OR: [await taskWorkspaceWhere(actor, { productKey: key }), productCardTaskWhere(actor)] },
+        include: taskDetailsIncludeFor(actor, productCardWorkWhere(actor)),
         orderBy: { createdAt: "desc" },
       },
       works: {
-        where: workVisibilityWhere(actor),
+        where: productCardWorkWhere(actor),
         include: {
           _count: { select: { paymentConversions: true, settlementShares: true } },
-          tasks: { where: taskVisibilityWhere(actor), select: { id: true, title: true, status: true, quantity: true, allocationGroupId: true } },
+          tasks: {
+            where: { OR: [taskVisibilityWhere(actor), productCardTaskWhere(actor)] },
+            select: { id: true, title: true, status: true, quantity: true, allocationGroupId: true, projectId: true, productId: true },
+          },
         },
         orderBy: { createdAt: "asc" },
       },
@@ -316,13 +320,18 @@ export async function getProductFor(
   });
   if (!product) return null;
   const [visibleProduct] = maskProductionRead(actor, [product]);
+  const tasks = product.tasks.filter(task => task.projectId === product.projectId &&
+    (task.workId === null || (task.work?.productId === product.id && task.work.projectId === product.projectId)));
+  const showMoney = canViewProductMoney(roles);
   return {
     ...visibleProduct,
     canAccessDraft: canAccessProductDraft(actor.roles, product),
-    tasks: maskTaskPaymentRead(actor, product.tasks),
-    works: await maskProductionWorkRead(prisma, actor, product.works.map(work => ({
+    tasks: maskTaskPaymentRead(actor, tasks),
+    works: product.works.filter(work => work.projectId === product.projectId).map(work => ({
       ...work,
+      tasks: work.tasks.filter(task => task.productId === product.id && task.projectId === product.projectId),
       canDistributePiecework: canManagePiecework(actor.roles) && ordinaryPieceworkBinding(work) && work.priceSnapshot !== null,
-    }))),
+      ...(showMoney ? {} : { priceSnapshot: null, total: null, stagePayPoolId: null, poolWeightUnits: null }),
+    })),
   };
 }

@@ -2,7 +2,7 @@ import type { PrismaClient, ProjectStage } from "@prisma/client";
 import { FIELD_ROLES, MANAGER_ROLES, hasAnyRole, hasRole } from "@/lib/roles";
 import { canManageProductFiles, canManageProjectFiles } from "@/lib/file-management";
 import { liveTaskWhere } from "@/server/access/live-entities";
-import { projectVisibilityWhere, productVisibilityWhere, productAssignmentWriteWhere, resolveVisibilityActor, taskVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
+import { operationalProjectWhere, operationalProductWhere, productAssignmentWriteWhere, resolveVisibilityActor, taskVisibilityWhere, type VisibilityActor } from "@/server/access/visibility";
 
 /** Validate every foreign key before any storage write; task-only uploads inherit its product. */
 export async function resolveUploadContext(
@@ -14,7 +14,7 @@ export async function resolveUploadContext(
   const project = await db.project.findFirst({
     where: { AND: [
       { id: input.projectId },
-      projectVisibilityWhere(actor),
+      operationalProjectWhere(actor),
     ] },
     select: {
       id: true, number: true, stage: true,
@@ -30,7 +30,7 @@ export async function resolveUploadContext(
         { id: input.taskId, projectId: input.projectId },
         { OR: [taskVisibilityWhere(actor), ...(hasRole(actor.roles, "ENGINEER") ? [{ AND: [
           liveTaskWhere,
-          { project: projectVisibilityWhere(actor), OR: [{ productId: null }, { product: productVisibilityWhere(actor) }] },
+          { project: operationalProjectWhere(actor), OR: [{ productId: null }, { product: operationalProductWhere(actor) }] },
         ] }] : [])] },
       ] },
       select: { productId: true, assigneeId: true },
@@ -42,7 +42,7 @@ export async function resolveUploadContext(
   const product = productId ? await db.product.findFirst({
     where: { AND: [{ id: productId, projectId: input.projectId }, { OR: [
       productAssignmentWriteWhere(actor),
-      ...(hasRole(actor.roles, "ENGINEER") ? [productVisibilityWhere(actor)] : []),
+      ...(hasRole(actor.roles, "ENGINEER") ? [operationalProductWhere(actor)] : []),
     ] }] },
     select: { id: true, number: true, engineerId: true, status: true },
   }) : null;
