@@ -214,7 +214,7 @@ test("полевые роли видят свою матрицу стадий, �
  const fixture=engineerFixture(),row=fixture.products[2];
  for(const role of ["WORKER","MOUNTER"] as const){
   const actor={id:"unassigned",roles:[role]};
-  const allowed=role==="WORKER"?["PRODUCTION","STORAGE","INSTALLATION","DONE"]:["STORAGE","INSTALLATION","DONE"];
+  const allowed=["PRODUCTION","STORAGE","INSTALLATION","DONE"];
   for(const status of ["PRODUCTION","STORAGE","INSTALLATION","DONE","RECLAMATION"]){row.status=status;assert.equal(matches(row,productVisibilityWhere(actor)),allowed.includes(status),role+":"+status);assert.equal(matches(row,productEditWhere(actor)),false);}
   row.status="PREPARATION";assert.equal(matches(row,productVisibilityWhere(actor)),false);
   row.status="DESIGN";assert.equal(matches(row,productVisibilityWhere(actor)),false);

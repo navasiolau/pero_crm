@@ -89,7 +89,7 @@ test('field visibility of existing subsequent statuses follows the role matrix',
  for(const status of ['PRODUCTION','STORAGE','INSTALLATION','DONE','RECLAMATION'] as ProductStatus[]){
  for(const role of ['WORKER','MOUNTER'] as Role[]){
  const actor={id:'worker',roles:[role]};
- const allowed=['STORAGE','INSTALLATION','DONE'].includes(status)||role==='WORKER'&&status==='PRODUCTION';
+ const allowed=['PRODUCTION','STORAGE','INSTALLATION','DONE'].includes(status);
  assert.equal(matches({deletedAt:null,status,tasks:[],project:{tasks:[]}},productVisibilityWhere(actor) as FixtureRow),allowed,`${role} ${status}`);
  }
  }
