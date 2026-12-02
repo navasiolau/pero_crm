@@ -29,7 +29,7 @@ before(async () => {
 
 const cases: { roles: Role[]; statuses: ProductStatus[] }[] = [
   { roles: ["WORKER"], statuses: ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"] },
-  { roles: ["MOUNTER"], statuses: ["STORAGE", "INSTALLATION", "DONE"] },
+  { roles: ["MOUNTER"], statuses: ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"] },
   { roles: ["WORKER", "MOUNTER"], statuses: ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"] },
 ];
 
@@ -59,7 +59,9 @@ test("рабочий и монтажник видят характеристик
   }
   const actor = { id: actorId, roles: ["WORKER"] as Role[] };
   assert.ok(await queries.getProductFor(actor.id, actor.roles, "INSTALLATION"));
-  assert.equal(await queries.getProductFor(actor.id, ["MOUNTER"], "PRODUCTION"), null);
+  assert.ok(await queries.getProductFor(actor.id, ["MOUNTER"], "PRODUCTION"));
+  const mounter = { id: actor.id, roles: ["MOUNTER"] as Role[] };
+  assert.equal(matches(products.find(item => item.id === "PRODUCTION")!, operationalProductWhere(mounter)), false);
   assert.equal((await queries.listProducts(actor.id, actor.roles, { activeOnly: false, status: "DESIGN" })).total, 0);
   const list = await projects.listProjects(actor.id, actor.roles, { activeOnly: false });
   assert.equal(list.rows.find(row => row.id === parent.id)?._count.products, 4);

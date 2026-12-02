@@ -68,6 +68,23 @@ async function dragToDesign(page, cancel = false) {
   await page.mouse.up();
 }
 for (const board of ["global", "project"]) {
+  test(`${board}: все производственные колонки видны при обычном просмотре без фильтров`, async () => {
+    await withBoard(board, { roles: ["MOUNTER"] }, async page => {
+      const headings = page.locator('[data-slot="kanban-column"] > div:first-child > span:first-child');
+      const production = ["В производстве", "На складе ГП", "Установка", "Готово"];
+      for (const roles of [["MOUNTER"], ["WORKER"], ["ENGINEER"]]) {
+        await page.evaluate(value => window.__setOptions({ roles: value }), roles);
+        await page.waitForFunction(value => window.__applied?.roles?.join() === value.join(), roles);
+        assert.deepEqual((await headings.allTextContents()).map(text => text.trim()),
+          roles.includes("ENGINEER") ? ["Проектирование", ...production] : production);
+        assert.equal(await page.getByText("Контрольное изделие", { exact: true }).count(), 1);
+        if (!roles.includes("ENGINEER")) {
+          assert.equal(await page.getByRole("button", { name: /^Перетащить / }).count(), 0);
+        }
+      }
+    });
+  });
+
   test(`${board}: настоящий pointer drag возвращает текущего инженера без participant`, async () => {
     await withBoard(board, {}, async page => {
       await dragToDesign(page);

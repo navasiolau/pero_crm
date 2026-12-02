@@ -11,8 +11,9 @@ export function fieldProductStatuses(roles: readonly Role[]): ProductStatus[] {
 }
 
 export function fieldProductReadStatuses(roles: readonly Role[]): ProductStatus[] {
-  if (roles.includes("WORKER")) return ["PRODUCTION", ...LATE_PRODUCT_READ_STATUSES];
-  return roles.includes("MOUNTER") ? [...LATE_PRODUCT_READ_STATUSES] : [];
+  const operationalStatuses = fieldProductStatuses(roles);
+  if (!operationalStatuses.length) return [];
+  return [...new Set<ProductStatus>(["PRODUCTION", ...LATE_PRODUCT_READ_STATUSES, ...operationalStatuses])];
 }
 
 export function lateProductDetailStatuses(roles: readonly Role[]): ProductStatus[] {

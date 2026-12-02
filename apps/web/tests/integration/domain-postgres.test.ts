@@ -1951,14 +1951,16 @@ test("work/field-edit-self-assignment-CAS-current-roles-and-preserved-facts", as
   const changedWork = await tx.work.findUniqueOrThrow({ where: { id: nextWork.workId } });
   assert.equal(changedWork.priceSnapshot!.toString(), "125"); assert.equal(changedWork.total!.toString(), "250");
   assert.equal(await tx.changeLog.count({ where: { entity: "priceItem", entityId: createdPrice.id, actorId: coordinator.id } }), 2);
-  assert.equal(await tx.product.count({ where: { AND: [{ id: production.id }, visibility.productVisibilityWhere({ id: coordinator.id, roles: ["MOUNTER", "WORK_COORDINATOR"] })] } }), 0);
+  const mounterCoordinator = { id: coordinator.id, roles: ["MOUNTER", "WORK_COORDINATOR"] as Role[] };
+  assert.equal(await tx.product.count({ where: { AND: [{ id: production.id }, visibility.productVisibilityWhere(mounterCoordinator)] } }), 1);
+  assert.equal(await tx.product.count({ where: { AND: [{ id: production.id }, visibility.operationalProductWhere(mounterCoordinator)] } }), 0);
   const revoked = await tx.user.update({ where: { id: coordinator.id }, data: { roles: ["WORKER"] } });
   await assert.rejects(run(actorOf(revoked), priceDatabase, () => priceActions.updatePriceItem(createdPrice.id!, { ...priceInput, price: 999 })), /Недостаточно прав/);
   assert.equal(priceTransactions, 2, "REVOKED_PRICE_ACTION_MUST_NOT_START_TRANSACTION");
   assert.equal((await tx.priceItem.findUniqueOrThrow({ where: { id: createdPrice.id } })).price.toString(), "125");
   for (const [actor, statuses, operationStatuses] of [
     [actors[0], ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"], ["PRODUCTION", "STORAGE"]],
-    [actors[1], ["STORAGE", "INSTALLATION", "DONE"], ["INSTALLATION"]],
+    [actors[1], ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"], ["INSTALLATION"]],
     [actors[2], ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"], ["PRODUCTION", "STORAGE", "INSTALLATION"]],
   ] as [DomainActor, ProductStatus[], ProductStatus[]][]) {
     for (const product of [production, storage, installation, done]) {

@@ -96,7 +96,7 @@ test("selected engineer participants union across users but cannot bypass roles 
     assert.deepEqual(worker.rows.map((row) => row.id), ["product-2", "product-1"]);
     assert.ok(worker.rows.every(row=>row.expectedPrice===null));
     const mounter = await queries.listProducts("field", ["MOUNTER"], filters);
-    assert.deepEqual(mounter.rows.map(row => row.id), ["product-1"]);
+    assert.deepEqual(mounter.rows.map(row => row.id), ["product-2", "product-1"]);
   } finally { rows[5].engineerId = original; participants.pop(); }
 });
 
