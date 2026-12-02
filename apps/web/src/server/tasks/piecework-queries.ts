@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { hasWorkCoordinator } from "@/lib/roles";
 import { canManagePiecework, canTransferPiecework } from "@/lib/piecework-policy";
 import { allocatedWorkQuantity, FULL_SHARE_UNITS, quantityAtoms, quantityFromAtoms, taskPieceAmount } from "@/lib/work-shares";
-import { productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
+import { operationalProductWhere, resolveVisibilityActor } from "@/server/access/visibility";
 import { liveTaskWhere, liveProductWhere, liveWorkWhere } from "@/server/access/live-entities";
 import { pieceworkRecipientError } from "./piecework-policy";
 import { pieceworkPlanRevision } from "./piecework-revision";
@@ -14,7 +14,7 @@ export async function listPieceworkOptions(actorId: string, productId: string, t
   const actor = await prisma.user.findUnique({ where: { id: actorId }, select: { id: true, active: true, roles: true } });
   if (!actor?.active) return null;
   const visibility = await resolveVisibilityActor(prisma, actor);
-  const product = await prisma.product.findFirst({ where: { ...liveProductWhere, id: productId, AND: [productVisibilityWhere(visibility)] }, select: { id: true, projectId: true, engineerId: true, status: true } });
+  const product = await prisma.product.findFirst({ where: { ...liveProductWhere, id: productId, AND: [operationalProductWhere(visibility)] }, select: { id: true, projectId: true, engineerId: true, status: true } });
   if (!product) return null;
   const task = taskId ? await prisma.task.findFirst({ where: { ...liveTaskWhere, id: taskId, productId: product.id, projectId: product.projectId,
     work: { is: { productId: product.id, projectId: product.projectId, paymentKind: "LEGACY", stagePayPoolId: null, poolWeightUnits: null, paymentConversions: { none: {} }, settlementShares: { none: {} } } },

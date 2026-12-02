@@ -71,18 +71,27 @@ export function SinglePercentageRow({productId,kind,section,canManage,canViewAll
   const normRate=(value:string|null)=>{try{return value===null?null:parseProductPercentageRate(value);}catch{return null;}};
   const sameAsFrozen=section.state!=="DRAFT"&&previewRate!==null&&normRate(previewRate)===normRate(currentRate(section))&&section.total!==null;
   const previewTotal=section.state==="DRAFT"?computedLive:(sameAsFrozen?section.total:(computedLive??section.total));
-  // Сумма закреплённого специалиста видна при любом статусе изделия; в зарплату
-  // записывается только сменой статуса. Процент виден только при canViewAll.
-  const ownAmount=section.ownMember?.amount??section.members[0]?.amount??null;
-  const displaySum=canViewAll?(previewTotal??section.total):(ownAmount??(section.assignee?null:section.total));
+  const displaySum = previewTotal ?? section.total;
   const rateMissing=currentRate(section)===null&&(section.state==="DRAFT"||section.state==="SKIPPED_ONCE");
   // Сумма видна всегда в DRAFT (включая «—» при пустой базе) и при любом статусе, если есть что показать.
   const showSum=section.state==="DRAFT"||displaySum!==null||rateMissing;
-  // Поле без финансового обзора видит этап одной текстовой строкой: имя назначенного
-  // и только своя оплата; ни полей %, ни селектов.
-  if(!canViewAll){
-   const name=section.assignee?.name??"Не назначен";
-   return <section aria-label={`${label}: процентная оплата`} data-single-percentage-kind={kind} className="min-w-0"><p className="min-w-0 break-words text-sm"><span className="font-medium">{label}:</span> <span>{ownAmount!==null?`${name};`:name}</span>{ownAmount!==null?<span className="ml-2"><span className="text-muted-foreground">Оплата:</span> <span className="font-semibold text-primary tabular-nums">{formatAmount(ownAmount,version>=2?"BYN":section.productCurrency)}</span></span>:null}</p></section>;
+  if (!canViewAll) {
+    const recipient = section.ownMember;
+    const assignedName = section.assignee?.name ?? "Не назначен";
+    return (
+      <section aria-label={`${label}: процентная оплата`} data-single-percentage-kind={kind} className="min-w-0">
+        <p className="min-w-0 break-words text-sm">
+          <span className="font-medium">{label}:</span> <span>{assignedName}</span>{" "}
+          {recipient && recipient.amount !== null && (
+            <span className="ml-2">
+              {recipient.userId !== section.assignee?.userId && <>· {recipient.name} </>}
+              <span className="text-muted-foreground">Оплата:</span>{" "}
+              <span className="font-semibold text-primary tabular-nums">{formatAmount(recipient.amount, "BYN")}</span>
+            </span>
+          )}
+        </p>
+      </section>
+    );
   }
  async function retryFrozen(){
   if(retryPending.current)return;retryPending.current=true;setRetryBusy(true);setRetryError(null);

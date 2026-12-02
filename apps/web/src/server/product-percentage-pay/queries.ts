@@ -8,6 +8,7 @@ import { PERCENTAGE_STAGE_POLICY } from "./stage-policy";
 import { hasAnyRole, MANAGER_ROLES } from "@/lib/roles";
 import { prisma } from "@/lib/prisma";
 import { fileVisibilityWhere, productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
+import { readOwnPercentageAccruals } from "@/server/payroll/product-accruals";
 
 type Reader = Pick<PrismaClient, "product" | "task" | "productPercentageParticipant" | "user" | "payrollEntry">;
 export async function getProductPercentageView(actor: { id: string; roles: Role[] }, productId: string,
@@ -23,10 +24,11 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
   if (!product) throw new Error("Изделие не найдено");
   const manager = hasAnyRole(actor.roles, MANAGER_ROLES);
   const financeView = canViewProductMoney(actor.roles);
-  const [engineers,assemblers,mounters] = await Promise.all([
-    database.user.findMany({ where: { active: true, roles: { hasSome: ["ENGINEER"] } }, select: { id: true, name: true } }),
-    database.user.findMany({ where: { active: true, roles: { hasSome: ["WORKER"] } }, select: {id:true,name:true} }),
-    database.user.findMany({ where: { active: true, roles: { hasSome: ["MOUNTER"] } }, select: { id: true, name: true } }),
+  const [engineers, assemblers, mounters, ownAccruals] = await Promise.all([
+    manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["ENGINEER"] } }, select: { id: true, name: true } }) : [],
+    manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["WORKER"] } }, select: { id: true, name: true } }) : [],
+    manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["MOUNTER"] } }, select: { id: true, name: true } }) : [],
+    financeView ? null : readOwnPercentageAccruals(database, actor.id, product),
   ]);
   const sections = Object.fromEntries((["ENGINEERING","ASSEMBLY", "INSTALLATION"] as const).map((kind) => {
     const policy=PERCENTAGE_STAGE_POLICY[kind];
@@ -68,9 +70,9 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       const member=members.find(row=>row.userId===assignee!.userId);
       if(member)member.amount=calculateWholeProductPercentage({kind,unitPrice:product.expectedPrice?.toString()??null,quantity,rate:config?.ratePercent?.toString()??null})?.amount??null;
     }
-    const ownMember = assignee?.userId===actor.id?members.find((row) => row.userId === actor.id) ?? null:null;
-    // Поле видит только свою сумму; неназначенному sums нет вообще (прогноз только менеджерам).
-    const fieldTotal = ownMember ? ownMember.amount : null;
+    const ownMember = financeView
+      ? members.find(row => row.userId === actor.id && assignee?.userId === actor.id) ?? null
+      : ownAccruals?.get(kind) ?? null;
     const amounts = displayCompletion?.shares.map(row => effectivePercentageAmount(row)) ?? [];
     const effectiveTotal = amounts.length && amounts.every(value => value !== null)
       ? amounts.reduce<Prisma.Decimal>((sum, value) => sum.plus(value!), new Prisma.Decimal(0)).toString()
@@ -89,10 +91,8 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       price: financeView ? currentAssigneeForecast?product.expectedPrice?.toString()??null:latestAdjustment?.unitPrice.toString()??(displayCompletion ? displayCompletion.priceSnapshot?.toString()??null : product.expectedPrice?.toString()??null) : null,
       productCurrency: displayCompletion?.productCurrency ?? product.project.currency,
       payrollCurrency: displayCompletion?.payrollCurrency ?? null,
-      // Сумма: менеджерам — итог/прогноз как раньше; полю — только своя строка назначенного.
-      // Не-финансы (не MANAGER/PROCUREMENT): members только своя строка, имена исполнителей оставлены через assignee.
-      total: financeView ? (currentAssigneeForecast?members.find(row=>row.userId===assignee!.userId)?.amount??null:effectiveTotal??latestAdjustment?.amount.toString()??displayCompletion?.amount?.toString() ?? draftTotal) : fieldTotal,
-      members: financeView ? members : ownMember ? [ownMember] : [], revision: config?.revision ?? 0,
+      total: financeView ? (currentAssigneeForecast?members.find(row=>row.userId===assignee!.userId)?.amount??null:effectiveTotal??latestAdjustment?.amount.toString()??displayCompletion?.amount?.toString() ?? draftTotal) : ownMember?.amount ?? null,
+      members: financeView ? members : [], revision: config?.revision ?? 0,
       canManage: manager&&product.status!=="DONE",
       canTransfer: false,
       ownMember, legacyPaidSummary,

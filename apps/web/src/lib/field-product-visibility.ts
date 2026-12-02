@@ -1,9 +1,21 @@
 import type { ProductStatus, Role } from "@prisma/client";
 
-/** Производственный grant: назначения и дополнительные роли не расширяют статусы. */
+export const LATE_PRODUCT_READ_STATUSES = ["STORAGE", "INSTALLATION", "DONE"] as const satisfies readonly ProductStatus[];
+
+/** Производственные этапы, на которых роль позволяет выполнять операции. */
 export function fieldProductStatuses(roles: readonly Role[]): ProductStatus[] {
   const statuses: ProductStatus[] = [];
   if (roles.includes("WORKER")) statuses.push("PRODUCTION", "STORAGE");
   if (roles.includes("MOUNTER")) statuses.push("INSTALLATION");
   return statuses;
+}
+
+export function fieldProductReadStatuses(roles: readonly Role[]): ProductStatus[] {
+  if (roles.includes("WORKER")) return ["PRODUCTION", ...LATE_PRODUCT_READ_STATUSES];
+  return roles.includes("MOUNTER") ? [...LATE_PRODUCT_READ_STATUSES] : [];
+}
+
+export function lateProductDetailStatuses(roles: readonly Role[]): ProductStatus[] {
+  return roles.includes("ENGINEER") || roles.includes("WORKER") || roles.includes("MOUNTER")
+    ? [...LATE_PRODUCT_READ_STATUSES] : [];
 }

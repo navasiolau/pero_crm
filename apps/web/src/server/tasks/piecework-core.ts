@@ -7,7 +7,7 @@ import { assertInternalCurrency, assertProjectMoneyCurrency } from "@/lib/intern
 import { canManagePiecework, canTransferPiecework } from "@/lib/piecework-policy";
 import { allocatePiecework, allocatedWorkQuantity, FULL_SHARE_UNITS, moneyAtoms, quantityAtoms, quantityFromAtoms, splitAllocation, taskPieceAmount } from "@/lib/work-shares";
 import { liveTaskWhere, liveProductWhere, liveWorkWhere, activeTaskDependencyWhere } from "@/server/access/live-entities";
-import { productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
+import { operationalProductWhere, resolveVisibilityActor } from "@/server/access/visibility";
 import type { DomainActor } from "@/server/projects/core";
 import { withTaskTransaction, type TaskTransaction } from "./transaction";
 import { pieceworkRecipientError } from "./piecework-policy";
@@ -55,7 +55,7 @@ async function accessibleProduct(tx: Prisma.TransactionClient, actor: { id: stri
   await tx.$queryRaw`SELECT id FROM "Product" WHERE id=${productId} FOR UPDATE`;
   const visibility = await resolveVisibilityActor(tx, actor);
   const product = await tx.product.findFirst({
-    where: { ...liveProductWhere, id: productId, ...(projectId ? { projectId } : {}), AND: [productVisibilityWhere(visibility)] },
+    where: { ...liveProductWhere, id: productId, ...(projectId ? { projectId } : {}), AND: [operationalProductWhere(visibility)] },
     select: { id: true, projectId: true, status: true, engineerId: true, project: { select: { currency: true } } },
   });
   if (!product) deny("Изделие не найдено или недоступно", "forbidden");

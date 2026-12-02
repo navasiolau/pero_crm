@@ -1,6 +1,6 @@
 import type { ProductStatus, Role } from "@prisma/client";
 import { canViewProductDrafts } from "./product-drafts";
-import { fieldProductStatuses } from "./field-product-visibility";
+import { fieldProductReadStatuses } from "./field-product-visibility";
 import { MANAGER_ROLES } from "./roles";
 import { ENGINEER_PRODUCT_STATUSES } from "./engineering-read-access";
 
@@ -29,7 +29,7 @@ export const PRODUCT_STATUSES: {
 /** Один порядок колонок, фильтров и селектов с учётом приватности черновиков. */
 export function visibleProductStatuses(roles: readonly Role[], canAccessDraft = false) {
   const full = MANAGER_ROLES.some(role => roles.includes(role)) || roles.includes("PROCUREMENT");
-  const statuses = new Set(fieldProductStatuses(roles));
+  const statuses = new Set(fieldProductReadStatuses(roles));
   if (roles.includes("ENGINEER")) {
     for (const status of ENGINEER_PRODUCT_STATUSES) statuses.add(status);
   }

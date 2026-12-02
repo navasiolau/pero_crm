@@ -98,6 +98,7 @@ export function TasksTab({
   works,
   priceItems,
   canManage,
+  showWorkMoney = true,
   canAddWork=canManage,
   canAllocateWork=false,
   actorUserId="",
@@ -113,6 +114,7 @@ export function TasksTab({
   works: WorkRow[];
   priceItems: PriceOption[];
   canManage: boolean;
+  showWorkMoney?: boolean;
   canAddWork?:boolean;
   canAllocateWork?:boolean;
   actorUserId?:string;
@@ -162,7 +164,7 @@ export function TasksTab({
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-medium">
-            {hasPercentageSource ? "Сдельные работы" : "Работы"}{pieceWorks.length && pieceWorks.every(work=>work.total!==null) ? ` · итого ${formatAmount(worksTotal, "BYN")}` : ""}
+            {hasPercentageSource ? "Сдельные работы" : "Работы"}{showWorkMoney && pieceWorks.length && pieceWorks.every(work=>work.total!==null) ? ` · итого ${formatAmount(worksTotal, "BYN")}` : ""}
           </h3>
           {canAddWork ? (
             <Button size="sm" variant="outline" onClick={() => setWorkOpen(true)}>
@@ -189,13 +191,13 @@ export function TasksTab({
                   </Badge>
                 )}
               </span>
-              <span className="text-muted-foreground">
+              {showWorkMoney || work.paymentKind === "ENGINEERING" || work.paymentKind === "INSTALLATION" ? <span className="text-muted-foreground">
                 {workPaymentSourceLabel(work)}
-              </span>
+              </span> : null}
               {work.quantityPerUnit != null && <span className="text-muted-foreground">На 1 изделие: {work.quantityPerUnit}; всего: {work.quantity}</span>}
-              <span className="font-medium">
+              {showWorkMoney ? <span className="font-medium">
                 {workPaymentAmountLabel(work)}
-              </span>
+              </span> : null}
             {work.operation?.canEdit&&productId?<Button size="icon-xs" variant="ghost" aria-label="Редактировать работу" onClick={()=>setEditWork(work)}><Pencil className="size-3.5"/></Button>:null}
             {canAllocateWork&&!canManage&&productId&&allocationData&&work.canAllocateWorker&&isPositiveQuantity(remaining)?<><Button size="sm" variant="outline" onClick={()=>{setOwnAllocation(true);setAllocationWork(work);}}>Взять себе</Button><Button size="sm" variant="outline" onClick={()=>{setOwnAllocation(false);setAllocationWork(work);}}>Назначить задачу</Button></>:null}
             {canManage && productId && work.paymentKind !== "ENGINEERING" && work.paymentKind !== "INSTALLATION" && work.priceSnapshot !== null && (isPositiveQuantity(remaining) || createCommand.peek({projectId,productId,workId:work.id})) ? <Button size="sm" variant="outline" onClick={() => openTaskCreation(work, remaining)}>Назначить задачу</Button> : null}
@@ -249,7 +251,7 @@ export function TasksTab({
               </div>
               <div className="text-xs text-muted-foreground">
                 {task.assigneeName ?? "—"}
-                {` · Вознаграждение: ${taskPaymentLabel(task)}`}
+                {showWorkMoney || task.rewardAmount != null ? ` · Вознаграждение: ${taskPaymentLabel(task)}` : null}
                 {task.dueAt
                   ? ` · до ${new Date(task.dueAt).toLocaleDateString("ru-RU")}`
                   : ""}
@@ -265,7 +267,7 @@ export function TasksTab({
               className="flex items-center gap-2"
               onClick={(event) => event.stopPropagation()}
             >
-              {task.status === "NEW" ? (
+              {task.canExecute !== false && task.status === "NEW" ? (
                 <Button
                   size="sm"
                   variant="outline"
@@ -281,7 +283,7 @@ export function TasksTab({
                   <Play className="size-4" /> Взять в работу
                 </Button>
               ) : null}
-              {task.status === "NEW" || task.status === "IN_PROGRESS" ? (
+              {task.canExecute !== false && (task.status === "NEW" || task.status === "IN_PROGRESS") ? (
                 <>
                   {task.requiresPhoto ? (
                     <PhotoUploadButton
@@ -492,6 +494,7 @@ export function TasksTab({
         task={selected}
         workers={workers}
         canEdit={canManage}
+        showRewardPlaceholder={showWorkMoney}
         products={products}
         projectTasks={tasks.map((task) => ({
           id: task.id,

@@ -28,7 +28,7 @@ test("current ACL and session refuse original/preview before storage, while an a
   for (const suffix of ["", "?thumb=1", "?preview=card"]) assert.equal((await get("file-hidden", suffix)).status, 404);
   const production = fixture.products.find(row => row.id === "production")!, previous = production.status;
   try {
-    roles = ["WORKER"]; production.status = "INSTALLATION";
+    roles = ["WORKER"]; production.status = "DESIGN";
     assert.equal((await get("file-production")).status, 404);
   } finally { roles = ["ENGINEER"]; production.status = previous; }
   loggedIn = false; assert.equal((await get("file-own")).status, 401); loggedIn = true;
@@ -37,6 +37,14 @@ test("current ACL and session refuse original/preview before storage, while an a
   assert.equal(storageReads, 1);
   assert.equal((await get("file-foreign", "?preview=card")).status, 422);
   assert.equal(storageReads, 2, "allowed preview crosses the same current ACL boundary");
+  try {
+    roles = ["WORKER"]; production.status = "DONE";
+    await assert.rejects(get("file-production"), /CONTROLLED_STORAGE_BOUNDARY/);
+    roles = ["MOUNTER"]; production.status = "STORAGE";
+    await assert.rejects(get("file-production"), /CONTROLLED_STORAGE_BOUNDARY/);
+    const result = await (await search(new Request("https://fixture.invalid/api/search?q=production"))).json();
+    assert.deepEqual(result.products.map((row: { id: string }) => row.id), ["production"]);
+  } finally { roles = ["ENGINEER"]; production.status = previous; }
 });
 
 test("global search reads a foreign product and parent, but does not expose an early parent or money", async () => {
