@@ -79,17 +79,17 @@ class RetentionWorkflowTests(unittest.TestCase):
         with self.assertRaises(watcher.WatchError) as error:
             watcher.watch(runtime)
         self.assertEqual(error.exception.code, "insufficient-image-space")
-        self.assertNotIn("pull:web", runtime.calls)
+        self.assertNotIn("queue", runtime.calls)
         self.assertEqual(runtime.removed_images, [])
         self.assertEqual((runtime.web, runtime.db, runtime.renderer, runtime.configuration), baseline)
 
-    def test_cleanup_precedes_pull_and_retains_current_and_two_previous_pairs(self):
+    def test_cleanup_precedes_switch_and_retains_current_and_two_previous_pairs(self):
         runtime = CacheRuntime()
         runtime.space = GIB
         baseline = copy.deepcopy((runtime.db, runtime.configuration))
         result = watcher.watch(runtime)
         first_delete = next(i for i, call in enumerate(runtime.calls) if call.startswith("remove-image:"))
-        self.assertLess(first_delete, runtime.calls.index("pull:web"))
+        self.assertLess(first_delete, runtime.calls.index("up:pair"))
         self.assertEqual(result["status"], "deployed")
         self.assertEqual((runtime.db, runtime.configuration), baseline)
         # После новой A сохраняются A, B и C; D/E больше не нужны.
@@ -113,7 +113,7 @@ class RetentionWorkflowTests(unittest.TestCase):
         with self.assertRaises(watcher.WatchError):
             watcher.watch(runtime)
         self.assertEqual(runtime.removed_images, [])
-        self.assertNotIn("pull:web", runtime.calls)
+        self.assertNotIn("queue", runtime.calls)
 
     def test_cleanup_failure_after_health_does_not_roll_back_app(self):
         runtime = CacheRuntime()
@@ -134,7 +134,7 @@ class RetentionWorkflowTests(unittest.TestCase):
 
     def test_deadline_leaves_housekeeping_for_next_unchanged_run(self):
         runtime = CacheRuntime()
-        runtime.after_renderer_pull = lambda: setattr(runtime, "now", 130)
+        runtime.after_up = lambda: setattr(runtime, "now", 130)
         first = watcher.watch(runtime)
         self.assertEqual(first["status"], "deployed")
         self.assertEqual(first["image_cleanup"]["after"]["reason"], "deadline")
@@ -169,7 +169,7 @@ class RetentionWorkflowTests(unittest.TestCase):
         self.assertEqual(output[0]["status"], "dry-run")
         self.assertTrue(output[0]["candidateImages"])
         self.assertEqual(runtime.removed_images, [])
-        self.assertNotIn("pull:web", runtime.calls)
+        self.assertNotIn("queue", runtime.calls)
         self.assertEqual((runtime.web, runtime.db, runtime.renderer, runtime.configuration), baseline)
 
     def test_web_only_path_preserves_database_and_performs_cleanup(self):

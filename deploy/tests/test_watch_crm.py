@@ -19,6 +19,7 @@ NEW_IMAGE = "sha256:" + "2" * 64
 DB_IMAGE = "sha256:" + "3" * 64
 NEXT_IMAGE = "sha256:" + "7" * 64
 REVISION = "a" * 40
+PREVIOUS_REVISION = "b" * 40
 spec = importlib.util.spec_from_file_location(
     "watch_crm", Path(__file__).resolve().parents[1] / "watch-crm.py"
 )
@@ -66,28 +67,35 @@ class FakeRuntime:
         }
         self.web = container(project, "web", OLD_IMAGE)
         self.db = container(project, "db", DB_IMAGE)
-        self.local_image = NEW_IMAGE
+        self.local_image = OLD_IMAGE
         self.registry_image = NEW_IMAGE
         self.calls = []
         self.busy = False
-        self.pull_error = False
+        self.registry_error = False
+        self.missing = set()
+        self.refresh = False
         self.up_error = False
-        self.after_pull = lambda: None
+        self.after_registry = lambda: None
         self.after_up = lambda: None
         self.health_states = []
         self.now = 0
         self.deadline = None
         self.reserve = 15
         self.records = []
+        self.deployments = []
 
     def start_deadline(self, seconds):
         self.deadline = self.now + seconds
+        self.reserve = 15
 
     def enter_postcheck(self):
         self.reserve = 0
 
     def record_result(self, result):
         self.records.append(copy.deepcopy(result))
+
+    def record_deployment(self, result):
+        self.deployments.append(copy.deepcopy(result))
 
     def check_budget(self):
         if self.deadline is not None and self.now >= self.deadline - self.reserve - 5:
@@ -117,25 +125,47 @@ class FakeRuntime:
         return copy.deepcopy(self.web if service == "web" else self.db)
 
     def inspect_image(self, target):
-        self.check_budget()
-        self.calls.append("image")
-        return {"Id": self.local_image,
-                "Config": {"Labels": {"org.opencontainers.image.revision": REVISION}}}
+        return self.inspect_image_ref(self.local_image)
 
-    def pull(self, target):
+    def inspect_image_ref(self, reference):
         self.check_budget()
-        self.calls.append("pull:web")
-        if self.pull_error:
-            raise watcher.WatchError("pull-failed")
-        self.local_image = self.registry_image
-        self.after_pull()
+        image_id = reference.rsplit("@", 1)[-1]
+        return {"Id": image_id, "RepoDigests": [f"{watcher.WEB_REPOSITORY}@{image_id}"],
+                "Config": {"Labels": {"org.opencontainers.image.revision":
+                                      PREVIOUS_REVISION if image_id == OLD_IMAGE else REVISION}}}
 
-    def up(self, target):
+    def cached_image(self, reference):
+        if reference not in self.missing:
+            return self.inspect_image_ref(reference)
+
+    def remote_release(self, target):
+        self.check_budget()
+        self.calls.append("registry")
+        if self.registry_error:
+            raise watcher.WatchError("registry-release-failed")
+        result = watcher.RegistryRelease(self.registry_image, REVISION)
+        self.after_registry()
+        return result
+
+    def start_preparation(self, _target):
+        self.calls.append("queue")
+
+    def require_refresh_idle(self, target):
+        if target.project == "crm-staging" and self.refresh:
+            raise watcher.WatchError("refresh-active")
+
+    def align_web_tag(self, target, _reference, desired, previous=None):
+        self.check_budget()
+        watcher.require(previous is None or self.local_image in (desired, previous), "image-tag-drift")
+        self.local_image = desired
+        self.calls.append("tag:web")
+
+    def up(self, target, reference):
         self.check_budget()
         self.calls.append("up:web")
         if self.up_error:
             raise watcher.WatchError("up-failed")
-        self.web["Image"] = self.local_image
+        self.web["Image"] = self.inspect_image_ref(reference)["Id"]
         self.web["Id"] = "6" * 64
         self.after_up()
 
@@ -149,6 +179,7 @@ class FakeRuntime:
 class ImageRegressionTests(unittest.TestCase):
     def test_pre_pulled_image_still_replaces_old_running_web(self):
         runtime = FakeRuntime()
+        runtime.local_image = NEW_IMAGE
         watcher.watch(runtime)
         self.assertEqual(runtime.web["Image"], NEW_IMAGE,
                          "Cached tag already changed, but the running web is still old")
@@ -178,7 +209,7 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(result["image"], NEW_IMAGE)
         self.assertEqual(result["revision"], REVISION)
         self.assertEqual(result["project"], "crm")
-        self.assertEqual(runtime.calls.count("pull:web"), 1)
+        self.assertNotIn("queue", runtime.calls)
         self.assertEqual(runtime.db["Id"], "4" * 64)
 
     def test_wrong_host_or_directory_never_calls_docker(self):
@@ -204,7 +235,7 @@ class WatcherTests(unittest.TestCase):
                 runtime = FakeRuntime()
                 change(runtime.configuration)
                 self.assert_refused(runtime)
-                self.assertNotIn("pull:web", runtime.calls)
+                self.assertNotIn("registry", runtime.calls)
 
     def test_container_identity_and_data_mount_are_required(self):
         for service in ("web", "db"):
@@ -214,22 +245,22 @@ class WatcherTests(unittest.TestCase):
                     runtime = FakeRuntime()
                     getattr(runtime, service)["Config"]["Labels"][label] = "wrong"
                     self.assert_refused(runtime)
-                    self.assertNotIn("pull:web", runtime.calls)
+                    self.assertNotIn("registry", runtime.calls)
         runtime = FakeRuntime()
         runtime.db["Mounts"] = []
         self.assert_refused(runtime)
-        self.assertNotIn("pull:web", runtime.calls)
+        self.assertNotIn("registry", runtime.calls)
 
     def test_stopped_web_or_unhealthy_database_are_not_restarted(self):
         for service in ("web", "db"):
             runtime = FakeRuntime()
             getattr(runtime, service)["State"]["Running"] = False
             self.assert_refused(runtime)
-            self.assertNotIn("pull:web", runtime.calls)
+            self.assertNotIn("registry", runtime.calls)
         runtime = FakeRuntime()
         runtime.db["State"]["Health"]["Status"] = "unhealthy"
         self.assert_refused(runtime)
-        self.assertNotIn("pull:web", runtime.calls)
+        self.assertNotIn("registry", runtime.calls)
 
     def test_parallel_watcher_is_noop(self):
         runtime = FakeRuntime()
@@ -237,23 +268,23 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(watcher.watch(runtime)["status"], "busy")
         self.assertEqual(runtime.calls, ["lock"])
 
-    def test_pull_failure_preserves_running_container(self):
+    def test_registry_failure_preserves_running_container(self):
         runtime = FakeRuntime()
-        runtime.pull_error = True
-        self.assert_refused(runtime, "pull-failed")
+        runtime.registry_error = True
+        self.assert_refused(runtime, "registry-release-failed")
         self.assertEqual(runtime.web["Image"], OLD_IMAGE)
         self.assertNotIn("up:web", runtime.calls)
 
-    def test_compose_change_during_pull_refuses_up(self):
+    def test_compose_change_during_release_discovery_refuses_up(self):
         runtime = FakeRuntime()
-        runtime.after_pull = lambda: runtime.configuration["services"]["web"].update(
+        runtime.after_registry = lambda: runtime.configuration["services"]["web"].update(
             environment={"INJECTED": "changed"})
         self.assert_refused(runtime, "compose-drift")
         self.assertNotIn("up:web", runtime.calls)
 
-    def test_db_change_during_pull_refuses_up(self):
+    def test_db_change_during_release_discovery_refuses_up(self):
         runtime = FakeRuntime()
-        runtime.after_pull = lambda: runtime.db.update(Id="7" * 64)
+        runtime.after_registry = lambda: runtime.db.update(Id="7" * 64)
         self.assert_refused(runtime, "database-drift")
         self.assertNotIn("up:web", runtime.calls)
 
@@ -264,8 +295,7 @@ class WatcherTests(unittest.TestCase):
             runtime.after_up = lambda: change(runtime)
             self.assert_refused(runtime)
             self.assertEqual(runtime.calls.count("up:web"), 1)
-            self.assertTrue(all(call in ("pull:web", "up:web")
-                                for call in runtime.calls if call.startswith(("pull:", "up:"))))
+            self.assertNotIn("queue", runtime.calls)
 
     def test_failed_up_checks_database_and_does_not_restore(self):
         runtime = FakeRuntime()
@@ -318,20 +348,13 @@ class WatcherTests(unittest.TestCase):
 
     def test_tag_change_before_up_is_refused(self):
         runtime = FakeRuntime()
-        original_inspect = runtime.inspect_image
-
-        def changing_image(target):
-            result = original_inspect(target)
-            runtime.local_image = OLD_IMAGE
-            return result
-
-        runtime.inspect_image = changing_image
-        self.assert_refused(runtime, "image-tag-drift")
+        runtime.after_registry = lambda: setattr(runtime, "registry_image", NEXT_IMAGE)
+        self.assert_refused(runtime, "registry-release-superseded")
         self.assertNotIn("up:web", runtime.calls)
 
     def test_total_budget_refuses_up_even_when_per_command_budgets_would_allow_it(self):
         runtime = FakeRuntime()
-        runtime.after_pull = lambda: setattr(runtime, "now", 181)
+        runtime.after_registry = lambda: setattr(runtime, "now", 181)
         self.assert_refused(runtime, "total-deadline")
         self.assertNotIn("up:web", runtime.calls)
 
@@ -396,7 +419,7 @@ class MigrationWatcherTests(unittest.TestCase):
 
             def up_stable_pin(self, target, references, _config):
                 self.calls.append(("pinned", references))
-                self.up(target)
+                self.up(target, references["web"])
                 web_config = self.configuration["services"]["web"]
                 self.web["Config"]["Env"] = [f"{key}={value}" for key, value in web_config["environment"].items()]
 
@@ -473,7 +496,7 @@ class MigrationWatcherTests(unittest.TestCase):
                     env["DB_PASSWORD"] = "fixture"
                 with self.assertRaisesRegex(watcher.WatchError, reason):
                     watcher.watch(runtime)
-                self.assertNotIn("pull:web", runtime.calls)
+                self.assertNotIn("registry", runtime.calls)
                 self.assertNotIn("up:web", runtime.calls)
 
     def test_insecure_bind_and_reverse_release_never_migrate(self):
@@ -489,15 +512,18 @@ class MigrationWatcherTests(unittest.TestCase):
             self.assertFalse(any(isinstance(call, tuple) and call[0] == "migrate" for call in runtime.calls))
 
     def test_production_refuses_wrong_immutable_binding_and_missing_init(self):
-        for fault, reason in (("digest", "migration-image-drift"), ("init", "migration-image-runtime-init")):
+        for fault, reason in (("digest", "web-release-binding"), ("init", "migration-image-runtime-init")):
             with self.subTest(fault=fault):
                 runtime = self.configured_runtime("crm")
+                inspect = runtime.inspect_image_ref
                 if fault == "digest":
-                    runtime.inspect_image_ref = lambda _reference: runtime.value(OLD_IMAGE)
+                    runtime.inspect_image_ref = lambda reference: (
+                        runtime.value(OLD_IMAGE) if reference.endswith(NEW_IMAGE) else inspect(reference))
                 else:
                     desired = runtime.value(NEW_IMAGE)
                     desired["Config"]["Labels"].pop("pero.crm.runtime-init")
-                    runtime.inspect_image = lambda _target: desired
+                    runtime.inspect_image_ref = lambda reference: (
+                        desired if reference.endswith(NEW_IMAGE) else inspect(reference))
                 with self.assertRaisesRegex(watcher.WatchError, reason):
                     watcher.watch(runtime)
                 self.assertFalse(any(isinstance(call, tuple) and call[0] == "migrate" for call in runtime.calls))
@@ -642,9 +668,11 @@ class DockerAdapterTests(unittest.TestCase):
 
     def test_up_never_pulls_builds_or_touches_dependencies(self):
         runtime = watcher.DockerRuntime()
-        target = watcher.target_for("crm-staging", "/opt/crm-staging")
-        with patch.object(runtime, "compose", return_value="") as compose:
-            runtime.up(target)
+        with tempfile.TemporaryDirectory() as directory:
+            target = watcher.Target("crm-staging", str(Path(directory).resolve()), watcher.WEB_REPOSITORY + ":staging")
+            reference = f"{watcher.WEB_REPOSITORY}@{NEW_IMAGE}"
+            with patch.object(runtime, "compose", return_value="") as compose:
+                runtime.up(target, reference)
         args = compose.call_args.args[1]
         self.assertEqual(args, ["up", "-d", "--no-deps", "--no-build", "--pull", "never", "web"])
 

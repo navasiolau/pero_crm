@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("install_crm_watcher", Path(__file__).resolve().parents[1] / "install-crm-watcher.py")
 installer = importlib.util.module_from_spec(spec)
@@ -81,3 +82,40 @@ class ActivationTests(unittest.TestCase):
                 self.assertEqual(caught.exception.details["cronSha256"], installer.sha(state[cron]))
                 self.assertEqual(caught.exception.details["activeCronObserved"], failure != "before-cron-replace")
                 self.assertEqual(sum(p == cron for p, _ in calls), 1, "must not blindly roll cron back")
+
+
+class ReplacementTests(unittest.TestCase):
+    def test_existing_schedule_is_checked_without_changing_cron(self):
+        entrypoint = "/opt/crm-staging/watch-staging.sh"
+        active = f"*/5 * * * * root {entrypoint} >> /var/log/watch-deploy.log 2>&1\n".encode()
+        installer.check_schedule(active, entrypoint)
+        for invalid in (b"# " + active, active + active, active.replace(b"*/5", b"*/10"),
+                        active.replace(b"root", b"other")):
+            with self.assertRaisesRegex(RuntimeError, "unexpected active watcher schedule"):
+                installer.check_schedule(invalid, entrypoint)
+
+    def test_runtime_baseline_requires_healthy_services_and_unchanged_database_storage(self):
+        host = "crm"
+        revision = "a" * 40
+        database_id = "b" * 64
+        mounts = [{"Type": "volume", "Name": "crm_pgdata"}]
+        stack = Path("/opt/crm")
+        started = "2026-11-10T00:00:00.000000000Z"
+        manifest = {"paired": True, "runningRevision": revision, "dbStartedAt": started,
+                    "dbContainerId": database_id, "dbMounts": mounts}
+        containers = {}
+        for service in ("db", "web", "kp-renderer"):
+            name = f"crm-{service}-1"
+            containers[name] = {"Name": "/" + name, "Id": database_id, "Image": "sha256:" + database_id,
+                                "State": {"Running": True, "Health": {"Status": "healthy"}, "StartedAt": started},
+                                "Config": {"Labels": {"com.docker.compose.project": host, "com.docker.compose.service": service,
+                                                      "com.docker.compose.project.working_dir": str(stack),
+                                                      "org.opencontainers.image.revision": revision}},
+                                "Mounts": mounts if service == "db" else []}
+        with patch.object(installer, "docker_inspect", side_effect=containers.__getitem__):
+            self.assertEqual(set(installer.replacement_snapshot(manifest, host, stack)), {"db", "web", "kp-renderer"})
+            with self.assertRaisesRegex(RuntimeError, "database container identity drift"):
+                installer.replacement_snapshot({**manifest, "dbMounts": []}, host, stack)
+            containers["crm-kp-renderer-1"]["Config"]["Labels"]["org.opencontainers.image.revision"] = "c" * 40
+            with self.assertRaisesRegex(RuntimeError, "running revision drift: kp-renderer"):
+                installer.replacement_snapshot(manifest, host, stack)
