@@ -223,7 +223,8 @@ def replacement_snapshot(manifest, host, stack):
 def replace_installed(manifest, candidate):
     host, stack, helper = installation_inputs(manifest, candidate)
     require(isinstance(manifest["paired"], bool)
-            and re.fullmatch(r"[a-f0-9]{40}", manifest["runningRevision"]), "invalid runtime baseline")
+            and re.fullmatch(r"[a-f0-9]{40}", manifest["runningRevision"])
+            and manifest["helperMode"] in (0o700, 0o755), "invalid runtime baseline")
     compile(helper, "watch-crm.py", "exec")
     refresh = Path("/var/lib/pero-staging-refresh")
     cron = Path("/etc/cron.d/watch-deploy")
@@ -254,8 +255,8 @@ def replace_installed(manifest, candidate):
         locks.enter_context(locked(Path(f"/run/lock/pero-{host}-deploy.lock")))
         original, mode = read_safe(helper_path)
         before = protected_hashes()
-        require({**before, str(helper_path): sha(original)} == manifest["before"] and mode == 0o700,
-                "live file drift")
+        require({**before, str(helper_path): sha(original)} == manifest["before"], "live file hash drift")
+        require(mode == manifest["helperMode"], "live helper mode drift")
         check_schedule(read_safe(cron)[0], entrypoint)
         containers = replacement_snapshot(manifest, host, stack)
         journal = Path("/var/lib") / ("pero-crm-watcher-rollout-" + manifest["runId"])

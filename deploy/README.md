@@ -146,7 +146,8 @@ digest, `phase`, `reason` и `nextAttemptAt` в UTC. `ready` означает г
 `install-crm-watcher.py --replace-installed --manifest ... --candidate ...`
 проверяет release SHA и SHA256 кандидата, исходные хеши helper и защищённых
 файлов, текущее расписание, running revision, DB ID/StartedAt/mounts.
-Manifest дополнительно содержит `paired`, `runningRevision`, `dbStartedAt`.
+Manifest дополнительно содержит `paired`, `runningRevision`, `dbStartedAt`
+и точный текущий `helperMode` в виде целого числа.
 В `before` входят helper, cron, entrypoint, используемые Compose-файлы,
 а на staging также внутренний entrypoint W07 и его metadata.
 Installer под действующими блокировками атомарно заменяет helper, сохраняет его
