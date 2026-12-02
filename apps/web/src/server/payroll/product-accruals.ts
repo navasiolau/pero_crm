@@ -53,8 +53,8 @@ export async function readOwnPercentageAccruals(db: Reader, userId: string, prod
   }
   const result = new Map<ProductPercentageKind, ProductPercentageOwnMemberView>();
   for (const [kind, rows] of byKind) {
-    const amount = totalAccrualByn(rows);
-    if (amount !== null) result.set(kind, { userId, name: rows[0].user.name, amount });
+    // Наличие начисления важно даже без сохранённого BYN-эквивалента.
+    result.set(kind, { userId, name: rows[0].user.name, amount: totalAccrualByn(rows) });
   }
   return result;
 }

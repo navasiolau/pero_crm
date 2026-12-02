@@ -67,6 +67,41 @@ for (const vector of [
   assert.deepEqual(await snapshots(tx, product.id), frozen); assert.deepEqual(await tx.payrollEntry.findMany({ where: { productId: product.id }, orderBy: { id: "asc" } }), payroll);
 }));
 
+test("percentage/installation-preview-reassignment-and-single-accrual", async () => fixture.rollback(async (tx, rows) => {
+  const c = await context(rows);
+  const original = c.recipients[2];
+  const replacement = await rows.user("replacement-mounter", ["MOUNTER"]);
+  const product = await rows.product("installation-preview", c.project.id, {
+    status: "INSTALLATION", expectedPrice: "1000", quantity: 3, mounterId: original.id,
+  });
+  await tx.productPercentageConfig.create({ data: {
+    productId: product.id, kind: "INSTALLATION", ratePercent: "1.25", revision: 1,
+  } });
+  const view = async (actor: { id: string; roles: typeof original.roles }) =>
+    (await views.getProductPercentageView(actor, product.id, tx)).sections.INSTALLATION;
+  assert.equal((await view(original)).ownInstallationPreview, (await view(c.actor)).total);
+  assert.equal((await view(original)).ownInstallationPreview, "38.00");
+  assert.equal((await view(original)).currentRatePercent, null);
+  assert.equal((await view(replacement)).ownInstallationPreview, null);
+  assert.equal(await tx.payrollEntry.count({ where: { productId: product.id } }), 0);
+
+  const assignment = await patch.patchProductPercentageCore(c.actor, {
+    productId: product.id, kind: "INSTALLATION", field: "assigneeId", value: replacement.id,
+    expectedValue: original.id, expectedRevision: 1, clientMutationId: randomUUID(),
+  }, tx);
+  assert.equal(assignment.ok, true);
+  assert.equal((await view(original)).ownInstallationPreview, null);
+  assert.equal((await view(replacement)).ownInstallationPreview, "38.00");
+  for (const status of ["DONE", "INSTALLATION", "DONE"] as const) {
+    assert.equal((await statuses.changeProductStatusTransaction(tx, c.actor, product.id, status)).ok, true);
+  }
+  const accrued = await view(replacement);
+  assert.equal(accrued.ownInstallationPreview, null);
+  assert.equal(accrued.ownMember?.amount, "38.00");
+  assert.equal((await view(original)).ownMember, null);
+  assert.equal(await tx.payrollEntry.count({ where: { productId: product.id, scheme: "PRODUCT_PERCENT_INSTALLATION" } }), 1);
+}));
+
 test("percentage/null-config-vs-zero-and-late-settlement", async () => fixture.rollback(async (tx, rows) => {
   const c = await context(rows);
   for (const rate of [undefined, null, "0"] as const) {

@@ -29,6 +29,7 @@ export interface ProductPercentageSectionView {
   canManage: boolean;
   canTransfer: boolean;
   ownMember: ProductPercentageOwnMemberView | null;
+  ownInstallationPreview?: string | null;
   legacyPaidSummary: { amount: string; currency: string; count: number } | null;
   skippedSnapshot: { completedAt: string; reason: string | null; price: string | null;
     ratePercent: string | null; productCurrency: string;
