@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { PDF_MAX_BYTES, responseChunks, spoolPdf, type PdfStreamAsset } from './pdf-io';
 
-type RendererOptions = { fetcher?: typeof fetch; baseUrl?: string; secret?: string; signal?: AbortSignal };
+type RendererOptions = { fetcher?: typeof fetch; baseUrl?: string; secret?: string; signal?: AbortSignal; onProgress?: () => void };
 async function requestRenderer(input: unknown, options: RendererOptions): Promise<InternalRenderOutput> {
   const base = new URL(options.baseUrl ?? process.env.PERO_KP_RENDERER_URL ?? 'http://kp-renderer:3100');
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') throw Error('KP_RENDERER_CONFIGURATION_INVALID');
@@ -15,16 +15,23 @@ async function requestRenderer(input: unknown, options: RendererOptions): Promis
   const isDocx = !!input && typeof input === 'object' && 'kind' in input && input.kind === 'docx';
   const body = JSON.stringify(input), maxJsonBytes = isDocx ? KP_RENDER_LIMITS.docxRequestBytes : KP_RENDER_LIMITS.requestBytes;
   if (Buffer.byteLength(body) > maxJsonBytes) throw Error('KP_RENDERER_REQUEST_LIMIT');
-  const headers = { 'content-type': 'application/json', 'x-pero-renderer-key': secret, 'x-pero-renderer-kind': isDocx ? 'docx' : 'pdf' };
+  const headers = { 'content-type': 'application/json', 'x-pero-renderer-key': secret, 'x-pero-renderer-kind': isDocx ? 'docx' : 'pdf',
+    ...(options.onProgress ? { 'x-pero-renderer-progress': 'contract' } : {}) };
   const response = options.fetcher ? await options.fetcher(new URL('/v1/render', base), { method: 'POST', headers, body, signal: options.signal, cache: 'no-store', redirect: 'error' }) :
     await new Promise<Response>((resolve, reject) => {
       const request = (base.protocol === 'https:' ? httpsRequest : httpRequest)(new URL('/v1/render', base), { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) }, signal: options.signal, agent: false }, message => {
         const replyHeaders = new Headers(); for (const [key, value] of Object.entries(message.headers)) if (value !== undefined) replyHeaders.set(key, Array.isArray(value) ? value.join(',') : value);
         resolve(new Response(Readable.toWeb(message) as ReadableStream<Uint8Array>, { status: message.statusCode, headers: replyHeaders }));
       });
-      request.setTimeout(0); request.on('socket', socket => socket.setTimeout(0)); request.once('error', reject); request.end(body);
+      request.setTimeout(0); request.on('socket', socket => socket.setTimeout(0)); request.once('error', reject);
+      request.on('information', ({ statusCode }) => { if (statusCode === 102) options.onProgress?.(); });
+      request.end(body);
     });
-  if (!response.ok) { await response.body?.cancel(); throw Error(response.status === 429 ? 'Рендер занят. Повторите генерацию позже' : 'Не удалось сформировать документ'); }
+  if (!response.ok) {
+    await response.body?.cancel();
+    if (response.status === 504 && options.onProgress) throw Error('KP_RENDER_STALLED');
+    throw Error(response.status === 429 ? 'Рендер занят. Повторите генерацию позже' : 'Не удалось сформировать документ');
+  }
   const reader = response.body?.getReader(); if (!reader) throw Error('KP_RENDERER_RESPONSE_EMPTY');
   let size = 0; const chunks: Buffer[] = [];
   try {
@@ -32,6 +39,7 @@ async function requestRenderer(input: unknown, options: RendererOptions): Promis
       const part = await reader.read(); if (part.done) break;
       size += part.value.length; if (size > maxJsonBytes) { await reader.cancel(); throw Error('KP_RENDERER_RESPONSE_LIMIT'); }
       chunks.push(Buffer.from(part.value));
+      if (part.value.length) options.onProgress?.();
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));

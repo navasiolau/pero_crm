@@ -188,7 +188,8 @@ export class KpApiClient {
       const job = await this.getJob(id);
       const state = job.state ?? job.status;
       if (state === 'SUCCEEDED') return job;
-      if (state === 'FAILED' || state === 'CANCELLED') throw new KpApiError(job.error?.code || 'KP_JOB_FAILED', job.error?.message || 'Выпуск документа не завершён.');
+      if (state === 'FAILED' || state === 'CANCELLED') throw new KpApiError(job.errorCode || job.error?.code || 'KP_JOB_FAILED',
+        (typeof job.error === 'string' ? job.error : job.error?.message) || 'Выпуск документа не завершён.');
       if (deadline !== null && Date.now() >= deadline) throw new KpApiError('KP_JOB_PENDING', 'Выпуск ещё выполняется; продолжите чтение того же jobId.');
       await new Promise(resolve => setTimeout(resolve, deadline === null ? intervalMs : Math.min(intervalMs, Math.max(1, deadline - Date.now()))));
     }

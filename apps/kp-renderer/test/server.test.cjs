@@ -10,9 +10,9 @@ const { createSpool, cleanupSpool } = require('../pdf-stream.cjs');
 const { getKpTemplateIdentity } = require('@pero/kp-template');
 const secret = 'SYNTHETIC_RENDERER_TEST_SECRET_ONLY_184';
 const input = () => ({ kind: 'pdf', proposalId: 'proposal', revision: 2, templateHash: getKpTemplateIdentity().templateHash, state: { items: [] }, assets: [] });
-async function withServer(run, check) {
+async function withServer(run, check, options = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pero-kp-server-test-'));
-  const server = createRendererServer({ secret, run, spoolRoot: root }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const server = createRendererServer({ secret, run, spoolRoot: root, ...options }); server.listen(0, '127.0.0.1'); await once(server, 'listening');
   try { await check('http://127.0.0.1:' + server.address().port); }
   finally { await server.shutdown(); assert.equal(path.dirname(root), path.resolve(os.tmpdir())); await fs.rm(root, { recursive: true }); }
 }
@@ -26,6 +26,42 @@ test('internal HTTP refuses missing/wrong secrets and malformed inputs before ru
     assert.equal((await fetch(base + '/v1/render', { method: 'POST', headers: { 'x-pero-renderer-key': secret, 'content-type': 'application/json' }, body: JSON.stringify(input()) })).status, 200);
     assert.equal(calls, 1);
   });
+});
+
+test('зависший контрактный процесс освобождает очередь после остановки', async () => {
+  let child, calls = 0;
+  await withServer((value, options) => {
+    if (++calls > 1) return { kind: 'bundle' };
+    return isolatedWorker(value, { ...options, onChild(process) {
+      child = process;
+      process.send = () => true;
+    } });
+  }, async base => {
+    const render = () => fetch(base + '/v1/render', { method: 'POST', headers: {
+      'x-pero-renderer-key': secret, 'content-type': 'application/json', 'x-pero-renderer-progress': 'contract',
+    }, body: JSON.stringify({ ...input(), kind: 'bundle' }) });
+    const stalled = await render();
+    assert.equal(stalled.status, 504);
+    assert.deepEqual(await stalled.json(), { error: 'KP_RENDER_STALLED' });
+    assert.ok(child.exitCode !== null || child.signalCode !== null);
+    assert.equal((await render()).status, 200);
+  }, { contractIdleMs: 25 });
+});
+
+test('неподтверждённая остановка браузера запрашивает восстановление сервиса', { skip: process.platform === 'win32' }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pero-kp-stop-test-'));
+  let recoveries = 0;
+  try {
+    await assert.rejects(isolatedWorker({ ...input(), kind: 'bundle' }, {
+      spoolRoot: root, idleMs: 25, stopMs: 50, onUnconfirmedStop: () => { recoveries++; },
+      onChild(child) {
+        child.emit('message', { type: 'browser-start' });
+        child.send = () => true;
+      },
+    }), /KP_RENDER_STALLED/);
+    assert.equal(recoveries, 1);
+    assert.deepEqual(await fs.readdir(root), []);
+  } finally { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); await fs.rm(root, { recursive: true }); }
 });
 test('renderer permits one active job, bounds the queue and returns busy without extra work', async () => {
   const releases = []; let active = 0, max = 0, calls = 0;

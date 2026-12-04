@@ -5,7 +5,7 @@ import { proposalPdfFileName } from "./pdf-filename";
 import { z } from "zod";
 import { applyContractDefaults, captureContractSettings, contractClientBaseline, contractClientDefaults, contractFingerprint, settingsDocument } from "./contract-client";
 import { contractDraftRequestSchema, contractExportRequestSchema, contractSourceRefSchema } from "./contract-request";
-import { contractClone, contractFailure, type ContractActor, type ContractObject, type ContractSettings, type ContractSource, type ContractSourceRef } from "./contract-types";
+import { contractClone, contractFailure, ContractWorkflowError, type ContractActor, type ContractObject, type ContractSettings, type ContractSource, type ContractSourceRef } from "./contract-types";
 import type { ContractArtifact, ContractClaim, ContractFrozenSource, ContractHistoryEntry, ContractPayload, ContractReceipt, ContractTransaction, ContractVerifiedArtifact, ContractWorkflowPorts } from "./contract-ports";
 import type {JournalPresentationHints} from '@/server/changelog/contract';
 import {automationJournalContext} from '@/server/projects/journal';
@@ -28,6 +28,23 @@ function contractJournalHints(contractId:string,number:unknown,sources:readonly 
 const extraSchema = z.object({ contractId: z.string().min(1), primaryId: z.string().min(1), contractRevision: z.number().int().positive(),
   settingsSnapshot: record, clientSnapshot: record, sourceRefs: z.array(contractSourceRefSchema).min(1), sourceBindings: z.array(record).min(1),
   clientBaseline: z.string().regex(/^[a-f0-9]{64}$/), summary: record, profile: record, templateVersion: z.string().min(1), templateSnapshot: record }).strict();
+type ContractSnapshot = z.infer<typeof extraSchema>;
+
+function exportSnapshotFingerprint(payload: ContractPayload) {
+  const parsed = extraSchema.safeParse(payload.extra.contract);
+  if (!parsed.success) return null;
+  const { contractId, contractRevision, clientBaseline, templateVersion, templateSnapshot, profile } = parsed.data;
+  const hash = createHash("sha256").update(contractFingerprint({ contractId, contractRevision, clientBaseline, templateVersion, templateSnapshot, profile }));
+  // Ревизии фиксируют содержимое, идентификаторы принятого выпуска — приложения заблокированного КП.
+  for (const source of payload.frozenSources) {
+    hash.update(contractFingerprint({
+      proposalId: source.proposalId, revision: source.revision, projectId: source.projectId, projectStage: source.projectStage,
+      clientId: source.binding.clientId, mode: source.mode, templateHash: source.template.templateHash,
+      retainedVersionId: source.retainedVersionId ?? null, retainedPdfArtifactId: source.retainedPdfArtifactId ?? null,
+    }));
+  }
+  return hash.digest("hex");
+}
 
 export type ContractPreparedOutput = { pdfs: { proposalId: string; artifact: ContractVerifiedArtifact }[]; docx: ContractVerifiedArtifact; pageCounts: { proposalId: string; pages: number }[] };
 export type ContractForm = { contractId: string | null; revision: number; settings: ContractSettings; profiles: ContractObject[];
@@ -174,12 +191,27 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
           sourceRefs: request.sourceRefs, sourceBindings: loaded.sources.map(source => ({ proposalId: source.proposalId, projectId: source.project!.id,
             projectStage: source.project!.stage, clientId: source.clientId, projectClientId: source.project!.clientId })),
           clientBaseline: request.clientBaseline, summary, profile, templateVersion: ports.templateVersion, templateSnapshot: ports.templateSnapshot } }) };
-      const jobId = randomUUID();
-      await tx.createJob({ id: jobId, contractId: loaded.contract.id, dedupeKey: "kp-contract:" + request.operationId, payload, actorId: actor.id });
-      const result = json({ id: jobId, state: "PENDING" });
-      await tx.writeReceipt(request.operationId, request.documentId, "contract.export.request", actor, { actorId: actor.id, tokenId: actor.tokenId ?? null, fingerprint, result },
+      const snapshot = exportSnapshotFingerprint(payload);
+      let existing: { id: string; state: string } | undefined;
+      for (const candidate of await tx.activeJobs(loaded.contract.id, loaded.contract.revision)) {
+        let candidatePayload: ContractPayload;
+        try { candidatePayload = ports.lifecycle.parsePayload(candidate.payload); }
+        catch { continue; }
+        if (!snapshot || exportSnapshotFingerprint(candidatePayload) !== snapshot) continue;
+        try { await tx.authorize(candidatePayload.actor, "kp:contracts:generate"); }
+        catch (error) {
+          if (error instanceof ContractWorkflowError && error.status === 403) continue;
+          throw error;
+        }
+        existing = candidate;
+        break;
+      }
+      const jobId = existing?.id ?? randomUUID();
+      if (!existing) await tx.createJob({ id: jobId, contractId: loaded.contract.id, dedupeKey: "kp-contract:" + request.operationId, payload, actorId: actor.id });
+      const result = json({ id: jobId, state: existing?.state ?? "PENDING" });
+      await tx.writeReceipt(request.operationId, request.documentId, existing ? "contract.export.join" : "contract.export.request", actor, { actorId: actor.id, tokenId: actor.tokenId ?? null, fingerprint, result },
         {...contractJournalHints(loaded.contract.id,settings.number,loaded.sources),actor:{type:'user',id:principal.id,name:principal.name},
-          before:null,after:{state:'PENDING',settings,sourceRefs:request.sourceRefs}});
+          before:null,after:existing ? result : {state:'PENDING',settings,sourceRefs:request.sourceRefs}});
       return result;
     });
   }
@@ -197,22 +229,28 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
     await ports.lifecycle.assertClaim(tx, claim);
     return { job, payload, extra, actor, completed: false as const };
   }
-  async function finalize(claim: ContractClaim, output: ContractPreparedOutput): Promise<ContractObject> {
+  async function assertCurrentSnapshot(tx: ContractTransaction, payload: ContractPayload, extra: ContractSnapshot) {
+    if (extra.templateVersion !== ports.templateVersion || contractFingerprint(extra.templateSnapshot) !== contractFingerprint(ports.templateSnapshot))
+      contractFailure("CONTRACT_TEMPLATE_CHANGED", "Шаблон договора обновился — повторите генерацию");
+    const current = await context(tx, extra.primaryId, idList(extra.sourceRefs));
+    validateRefs(extra.primaryId, extra.sourceRefs, current.sources);
+    if (!current.contract || current.contract.id !== extra.contractId || current.contract.revision !== extra.contractRevision ||
+      extra.clientBaseline !== contractClientBaseline(current.sources, current.clients))
+      contractFailure("CONTRACT_CLIENT_OR_DRAFT_CHANGED", "Договор или реквизиты изменились во время генерации");
+    if (!sameIds(idList(extra.sourceRefs), payload.frozenSources.map(source => source.proposalId)) || payload.frozenSources.some(source => {
+      const row = current.sources.find(value => value.proposalId === source.proposalId);
+      return !row?.project || row.project.id !== source.projectId || row.project.stage !== source.projectStage || row.clientId !== source.binding.clientId ||
+        (source.mode === "render" ? source.projectStage !== "LEAD" : source.projectStage === "LEAD" || row.acceptedVersionId !== source.retainedVersionId || row.acceptedPdfArtifactId !== source.retainedPdfArtifactId);
+    })) contractFailure("CONTRACT_SOURCE_CHANGED", "Источники или этапы изменились во время генерации");
+  }
+  async function finalize(claim: ContractClaim, output: ContractPreparedOutput, signal?: AbortSignal): Promise<ContractObject> {
     enabled();
     const committed = await ports.store.transaction(async tx => {
       const loaded = await loadClaim(tx, claim);
       if (loaded.completed) return { result: loaded.job.result as ContractObject, eventIds: [] as string[] };
       const { payload, extra, actor } = loaded;
-      if (extra.templateVersion !== ports.templateVersion || contractFingerprint(extra.templateSnapshot) !== contractFingerprint(ports.templateSnapshot)) contractFailure("CONTRACT_TEMPLATE_CHANGED", "Шаблон договора обновился — повторите генерацию");
-      const current = await context(tx, extra.primaryId, idList(extra.sourceRefs));
-      validateRefs(extra.primaryId, extra.sourceRefs, current.sources);
-      if (!current.contract || current.contract.id !== extra.contractId || current.contract.revision !== extra.contractRevision ||
-        extra.clientBaseline !== contractClientBaseline(current.sources, current.clients)) contractFailure("CONTRACT_CLIENT_OR_DRAFT_CHANGED", "Договор или реквизиты изменились во время генерации");
-      if (!sameIds(idList(extra.sourceRefs), payload.frozenSources.map(source => source.proposalId)) || payload.frozenSources.some(source => {
-        const row = current.sources.find(value => value.proposalId === source.proposalId);
-        return !row?.project || row.project.id !== source.projectId || row.project.stage !== source.projectStage || row.clientId !== source.binding.clientId ||
-          (source.mode === "render" ? source.projectStage !== "LEAD" : source.projectStage === "LEAD" || row.acceptedVersionId !== source.retainedVersionId || row.acceptedPdfArtifactId !== source.retainedPdfArtifactId);
-      })) contractFailure("CONTRACT_SOURCE_CHANGED", "Источники или этапы изменились во время генерации");
+      signal?.throwIfAborted();
+      await assertCurrentSnapshot(tx, payload, extra);
       if (!sameIds(output.pageCounts.map(value => value.proposalId), payload.frozenSources.map(source => source.proposalId)) || output.pageCounts.some(value => !Number.isSafeInteger(value.pages) || value.pages < 1)) contractFailure("CONTRACT_PDF_INCOMPLETE", "Не подтверждены страницы всех приложений");
       const rendered = payload.frozenSources.filter(source => source.mode === "render");
       if (!sameIds([...output.pdfs.map(value => value.proposalId)].sort(), rendered.map(source => source.proposalId).sort()) || new Set(output.pdfs.map(value => value.proposalId)).size !== output.pdfs.length) contractFailure("CONTRACT_PDF_INCOMPLETE", "Не подготовлены все PDF договора");
@@ -258,19 +296,24 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
         {...contractJournalHints(extra.contractId,extra.settingsSnapshot.number,payload.frozenSources),...automationJournalContext(actor,'Фоновый выпуск договора'),
           before:null,after:{...result,settings:extra.settingsSnapshot,sourceRefs:extra.sourceRefs}}, reversal, operationRootId);
       eventIds.push(await tx.event(actor.id, "contract.generated", json({ contractId: extra.contractId, versionId, jobId: claim.id, artifactId: docx.id, tokenId: payload.actor.tokenId ?? null })));
+      signal?.throwIfAborted();
       return { result, eventIds };
     });
     if (committed.eventIds.length) await ports.dispatchAfterCommit(committed.eventIds).catch(() => undefined);
     return committed.result;
   }
 
-  async function runClaim(claim: ContractClaim): Promise<ContractObject> {
+  async function runClaim(claim: ContractClaim, signal?: AbortSignal): Promise<ContractObject> {
     enabled();
     try {
-      const loaded = await ports.store.transaction(tx => loadClaim(tx, claim));
+      const loaded = await ports.store.transaction(async tx => {
+        const loaded = await loadClaim(tx, claim);
+        if (!loaded.completed) await assertCurrentSnapshot(tx, loaded.payload, loaded.extra);
+        signal?.throwIfAborted();
+        return loaded;
+      });
       if (loaded.completed) return loaded.job.result as ContractObject;
       const { payload, extra } = loaded;
-      if (extra.templateVersion !== ports.templateVersion || contractFingerprint(extra.templateSnapshot) !== contractFingerprint(ports.templateSnapshot)) contractFailure("CONTRACT_TEMPLATE_CHANGED", "Шаблон договора обновился — повторите генерацию");
       const pdfs: ContractPreparedOutput["pdfs"] = [], rendered: { id: string; images: Uint8Array[] }[] = [], pageCounts: ContractPreparedOutput["pageCounts"] = [];
       async function upload(kind: "PDF" | "DOCX", ownerId: string, bytes: Uint8Array, source?: ContractFrozenSource) {
         const prefix = kind === "PDF" ? [37, 80, 68, 70, 45] : [80, 75];
@@ -282,6 +325,7 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
           fileName: kind === "PDF" ? proposalPdfFileName(source!.state) : ports.fileNameForContract(String(extra.settingsSnapshot.number)),
           mimeType: kind === "PDF" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document" };
         await ports.store.transaction(async tx => {
+          signal?.throwIfAborted();
           const current = await loadClaim(tx, claim);
           if (current.completed) contractFailure("CONTRACT_JOB_COMPLETED", "Задание уже завершено");
           if (kind === "PDF") {
@@ -322,8 +366,10 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
       }
       const bytes = await ports.io.generateDocx(structuredClone(extra.settingsSnapshot) as ContractSettings, structuredClone(extra.summary) as ContractObject, structuredClone(extra.profile) as ContractObject, rendered);
       const docx = await upload("DOCX", extra.contractId, bytes);
-      return finalize(claim, { pdfs, docx, pageCounts });
+      return await finalize(claim, { pdfs, docx, pageCounts }, signal);
     } catch (error) {
+      // Прерванную через watchdog попытку переводит исполнитель текущей аренды.
+      signal?.throwIfAborted();
       const known = error instanceof Error && "code" in error && typeof error.code === "string" && /^[A-Z0-9_]{1,128}$/.test(error.code) &&
         "status" in error && typeof error.status === "number" ? { code: error.code, status: error.status } : null;
       await ports.store.transaction(async tx => { await tx.globalLock(); await tx.failJob(claim, known?.code ?? "CONTRACT_RENDER_FAILED", known !== null && known.status >= 400 && known.status < 500); }).catch(() => undefined);

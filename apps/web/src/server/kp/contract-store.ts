@@ -104,6 +104,13 @@ export function createPostgresContractTransaction(tx: Prisma.TransactionClient):
       await tx.$executeRaw`INSERT INTO "ProposalJob" (id,"contractId",kind,state,"dedupeKey",payload,"createdById","createdAt","updatedAt")
         VALUES (${input.id},${input.contractId},'CONTRACT','PENDING',${input.dedupeKey},${json(input.payload)}::jsonb,${input.actorId},NOW(),NOW())`;
     },
+    async activeJobs(contractId, revision) {
+      return tx.$queryRaw<Pick<ContractJob, "id" | "payload" | "state">[]>`
+        SELECT id, state::text AS state, payload FROM "ProposalJob"
+        WHERE "contractId"=${contractId} AND kind='CONTRACT' AND state IN ('PENDING','PROCESSING')
+          AND payload->'extra'->'contract'->>'contractRevision'=${String(revision)}
+        ORDER BY "createdAt", id FOR SHARE`;
+    },
     async job(id) {
       const rows = await tx.$queryRaw<(Omit<ContractJob, "leaseUntil"> & { leaseUntil: Date | null })[]>`SELECT id,"contractId",kind::text,state::text,"dedupeKey",payload,result,attempts,"maxAttempts","leaseOwner","leaseUntil" FROM "ProposalJob" WHERE id=${id} FOR UPDATE`;
       return rows[0] ? { ...rows[0], leaseUntil: rows[0].leaseUntil?.toISOString() ?? null } : null;

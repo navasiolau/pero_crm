@@ -101,6 +101,12 @@ test('private downloads never request public S3 URLs', async () => {
   const result = await c.downloadArtifact('artifact'); await c.downloadMedia('doc', 'media', { scope: 'version', versionId: 'version' });
   assert.equal(result.bytes.toString(), 'pdf'); assert.ok(urls[0].pathname.endsWith('/artifacts/artifact/download')); assert.equal(urls[1].searchParams.get('versionId'), 'version');
 });
+
+test('ожидание договора передаёт код этапа и русское сообщение CRM', async () => {
+  const message = 'Остановлен выпуск договора. Нет прогресса на этапе «сборка файла Word»';
+  const c = client(async () => reply({ id: 'contract-job', state: 'FAILED', errorCode: 'CONTRACT_STALLED_DOCX', error: message }));
+  await assert.rejects(c.waitJob('contract-job'), error => error.code === 'CONTRACT_STALLED_DOCX' && error.message === message);
+});
 test('MCP rejects arbitrary state injection to export and advertises contract transition', async () => {
   const list = await handleMessage({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {});
   const generation = list.result.tools.find(tool => tool.name === 'kp_generate_contract');

@@ -40,6 +40,7 @@ export interface ContractTransaction {
   writeEvent(actor: DomainActor, contractId: string, action: string, value: ContractObject, journal: JournalPresentationHints, reversal?: JournalReversalCommand, id?: string): Promise<void>;
   saveDraft(input: { id: string; primaryId: string; expectedRevision: number; create: boolean; settings: ContractObject; sourceIds: string[]; actorId: string }): Promise<ContractRecord>;
   createJob(input: { id: string; contractId: string; dedupeKey: string; payload: ContractPayload; actorId: string }): Promise<void>;
+  activeJobs(contractId: string, revision: number): Promise<Pick<ContractJob, "id" | "payload" | "state">[]>;
   job(id: string): Promise<ContractJob | null>;
   artifact(id: string): Promise<ContractArtifact | null>;
   createPendingArtifact(artifact: ContractArtifact): Promise<void>;

@@ -1,11 +1,33 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { getKpTemplateIdentity, type SavedProposalRenderInput } from '@pero/kp-template';
 import { renderProposalPdf, renderProposalBundle, renderContractDocx, rasterizeRetainedPdf } from '../src/server/kp/renderer-client';
 
 const identity = getKpTemplateIdentity();
 const input: SavedProposalRenderInput = { kind: 'pdf', proposalId: 'proposal', revision: 4, state: { items: [] }, assets: [], templateHash: identity.templateHash };
 const secret = 'SYNTHETIC_INTERNAL_RENDERER_SECRET_184';
+test('клиент договора принимает промежуточный прогресс через настоящий HTTP', async () => {
+  const server = createServer((request, response) => {
+    assert.equal(request.headers['x-pero-renderer-progress'], 'contract');
+    request.resume();
+    request.on('end', () => {
+      response.writeProcessing();
+      response.writeHead(504);
+      response.end();
+    });
+  }).listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    let progress = 0;
+    await assert.rejects(renderProposalBundle(input, { secret, baseUrl: `http://127.0.0.1:${address.port}`,
+      onProgress: () => { progress++; } }), /KP_RENDER_STALLED/);
+    assert.equal(progress, 1);
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => { server.close(() => resolve()); }); }
+});
 test('web client calls only internal fixed endpoint and checks PDF identity before publication', async () => {
   let calls = 0;
   const result = await renderProposalPdf(input, { baseUrl: 'http://renderer.invalid:3100', secret, fetcher: async (url, options) => {

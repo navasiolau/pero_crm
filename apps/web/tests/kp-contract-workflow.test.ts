@@ -17,6 +17,54 @@ async function prepare(f = contractWorkflowFixture()) {
   return { f, workflow, form, request, saved, exportRequest, queued, claim: f.claim(String(queued.id)) };
 }
 
+test("браузер и агент получают одно активное задание и собственные квитанции", async () => {
+  const { f, workflow, claim, exportRequest } = await prepare();
+  const agent = { ...contractActor, source: "api" as const, tokenId: "test-token" };
+  const request = { ...exportRequest, operationId: randomUUID() };
+  const joined = await workflow.requestExport(agent, request);
+  assert.deepEqual(joined, { id: claim.id, state: "PROCESSING" });
+  assert.equal(f.state.jobs.size, 1);
+  assert.equal(f.state.receipts.get(request.operationId)?.tokenId, agent.tokenId);
+  await workflow.runClaim(claim);
+  assert.equal(f.state.versions.length, 1);
+  assert.deepEqual(await workflow.requestExport(agent, request), joined);
+});
+
+test("идентификация выпуска поддерживает большой сохранённый снимок", async () => {
+  const fixture = contractWorkflowFixture();
+  fixture.state.sources[0].state.largeDescription = "a".repeat(2 * 1024 * 1024);
+  const { f, workflow, claim, exportRequest } = await prepare(fixture);
+  const joined = await workflow.requestExport(contractActor, { ...exportRequest, operationId: randomUUID() });
+  assert.equal(joined.id, claim.id);
+  assert.equal(f.state.jobs.size, 1);
+});
+
+test("устаревший договор завершается до рендера и записи файла", async () => {
+  const { f, workflow, claim } = await prepare();
+  f.state.contract!.revision++;
+  f.ports.io.renderPdf = async () => assert.fail("Устаревший снимок нельзя рендерить");
+  await assert.rejects(workflow.runClaim(claim), error =>
+    error instanceof ContractWorkflowError && error.code === "CONTRACT_CLIENT_OR_DRAFT_CHANGED");
+  assert.equal(f.state.jobs.get(claim.id)?.state, "FAILED");
+  assert.equal(f.state.artifacts.size, 0);
+  assert.deepEqual(f.state.stages, []);
+});
+
+test("отменённая во время загрузки попытка не публикует DOCX и не пишет статус за исполнителя", async () => {
+  const { f, workflow, claim } = await prepare();
+  const controller = new AbortController();
+  const upload = f.ports.io.uploadAndVerify;
+  f.ports.io.uploadAndVerify = async (artifact, bytes) => {
+    const result = await upload(artifact, bytes);
+    if (artifact.kind === "DOCX") controller.abort(new Error("Таймаут загрузки"));
+    return result;
+  };
+  await assert.rejects(workflow.runClaim(claim, controller.signal), /Таймаут загрузки/);
+  assert.equal(f.state.versions.length, 0);
+  assert.equal(f.state.jobs.get(claim.id)?.state, "PROCESSING");
+  assert.equal([...f.state.artifacts.values()].some(artifact => artifact.state === "READY"), false);
+});
+
 test('все этапы проекта: успешный договор продвигает только Лид и Просчёт, повтор не меняет результат', async () => {
   for (const stage of ['LEAD', 'ESTIMATE', 'CONTRACT', 'IN_WORK', 'DONE', 'RECLAMATION', 'PAUSED', 'REFUSED']) {
     const prepared = await prepare(contractWorkflowFixture([source('cp_a', stage)]));
