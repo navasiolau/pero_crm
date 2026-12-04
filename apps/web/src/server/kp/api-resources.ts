@@ -13,6 +13,7 @@ import type { Prisma } from "@prisma/client";
 import { proposalArtifactFileName } from "./pdf-filename";
 import { revalidatePublishedProjectPdfs } from "./project-pdf-cache";
 import { pdfDownloadStream } from "./pdf-io";
+import { contractJobErrorMessage } from "./contract-render-status";
 
 export async function getApiOperation(context: KpApiContext, operationId: string) {
   const own = await readApiReceipt(prisma, context, operationId); if (own) return own;
@@ -20,7 +21,8 @@ export async function getApiOperation(context: KpApiContext, operationId: string
   const value = row ? proposalObject(row.newValue ?? undefined) : null;
   if (!row || !value || row.actorType !== "user" || row.entity !== "proposalContract" || row.actorId !== context.actor.id || row.source !== context.binding.source || value.actorId !== context.actor.id || value.tokenId !== (context.binding.tokenId ?? null))
     return apiFailure("KP_OPERATION_NOT_FOUND", 404, "Подтверждённый результат операции не найден");
-  const kind = row.action === "contract.draft.save" ? "contract.save" : row.action === "contract.export.request" ? "contract.generate" : null;
+  const kind = row.action === "contract.draft.save" ? "contract.save"
+    : row.action === "contract.export.request" || row.action === "contract.export.join" ? "contract.generate" : null;
   if (!kind || !value.result || typeof value.result !== "object") return apiFailure("KP_OPERATION_NOT_FOUND", 404, "Результат операции недоступен");
   await context.authorize(kind === "contract.save" ? "kp:contracts:write" : "kp:contracts:generate");
   await loadApiDocument(prisma, row.entityId);
@@ -101,7 +103,12 @@ export async function getApiJob(context: KpApiContext, jobId: string) {
     if (!metadata) return apiFailure("KP_JOB_NOT_FOUND", 404, "Задание недоступно");
     const scope = await authorizeKpResource(context, metadata.kind, tx);
     const job = await readRenderJobInTransaction(tx, context.binding, jobId, lifecycleSecurity(scope));
-    const output = { id: job.id, state: job.state, error: job.state === "FAILED" || job.state === "CANCELLED" ? "Документ не выпущен. Проверьте актуальность данных и доступ" : null };
+    const terminal = job.state === "FAILED" || job.state === "CANCELLED";
+    const errorCode = terminal ? job.errorCode : null;
+    const detail = metadata.kind === "CONTRACT" ? contractJobErrorMessage(errorCode) : null;
+    const output = { id: job.id, state: job.state,
+      error: terminal ? detail ?? "Документ не выпущен. Проверьте актуальность данных и доступ" : null,
+      ...(metadata.kind === "CONTRACT" && terminal ? { errorCode } : {}) };
     if (job.state !== "SUCCEEDED") return { ...output, result: null };
     const result = proposalObject(job.result);
     const artifactId = typeof result.artifactId === "string" ? result.artifactId : typeof result.pdfArtifactId === "string" ? result.pdfArtifactId : null;

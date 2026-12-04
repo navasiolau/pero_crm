@@ -96,8 +96,15 @@ export async function runContractDatabaseNativeCases(tx: Prisma.TransactionClien
       clientBaseline: saved.clientBaseline, sourceRefs: refs, settings: form.settings });
     assert.deepEqual(await positions(), ids.map((proposalId, index) => ({ proposalId, position: index + 1 })));
     assert.equal((await tx.project.findMany({ where: { id: { in: projects } } })).every(row => row.stage === "LEAD"), true);
-    const queued = await workflow.requestExport(actor, { documentId: ids[0], expectedRevision: saved.revision, operationId: randomUUID(), clientBaseline: saved.clientBaseline, sourceRefs: refs });
+    const exportRequest = { documentId: ids[0], expectedRevision: saved.revision, operationId: randomUUID(), clientBaseline: saved.clientBaseline, sourceRefs: refs };
+    const queued = await workflow.requestExport(actor, exportRequest);
     const jobId = String(queued.id), contractId = String(saved.contractId);
+    const joinOperation = randomUUID();
+    assert.deepEqual(await workflow.requestExport(actor, { ...exportRequest, operationId: joinOperation }), queued);
+    assert.equal(await tx.proposalJob.count({ where: { contractId, kind: "CONTRACT" } }), 1);
+    const joined = await tx.changeLog.findUniqueOrThrow({ where: { id: "kp-contract-operation:" + joinOperation } });
+    assert.equal(joined.action, "contract.export.join");
+    assert.equal(joined.reversal, null);
     async function prepared(attempt: number): Promise<{ claim: ContractClaim; output: ContractPreparedOutput }> {
       const claim: ContractClaim = { id: jobId, attempt, owner: "qa186_worker_" + attempt, kind: "CONTRACT" };
       await tx.$executeRaw`UPDATE "ProposalJob" SET state='PROCESSING',attempts=${attempt},"leaseOwner"=${claim.owner},"leaseUntil"=clock_timestamp()+interval '5 minutes' WHERE id=${jobId}`;
@@ -152,7 +159,7 @@ export async function runContractDatabaseNativeCases(tx: Prisma.TransactionClien
     const after = await tx.$queryRaw<{ clientSnapshot: ContractObject }[]>`SELECT "clientSnapshot" FROM "ProposalContractVersion" WHERE id=${String(result.versionId)}`;
     assert.deepEqual(after, versions);
     assert.deepEqual(await workflow.finalize(second.claim, second.output), result);
-    return { databaseCases: 9, physicalDocumentAcceptance: false };
+    return { databaseCases: 10, physicalDocumentAcceptance: false };
   } finally {
     await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT qa186_contract_workflow");
     await tx.$executeRawUnsafe("RELEASE SAVEPOINT qa186_contract_workflow");

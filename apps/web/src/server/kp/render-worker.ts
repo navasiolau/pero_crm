@@ -4,9 +4,11 @@ import { ProposalLifecycleError, lifecycleFailure, type ActorBinding, type Artif
 import { assertRenderJobClaim, completeRenderJob, publishSourcePdf, recordPendingPdfArtifact } from "./lifecycle";
 import type { RenderQueue } from "./render-queue";
 import { PDF_MAX_BYTES, type PdfFileSource, type PdfStreamAsset } from "./pdf-io";
+import { contractRenderError, type ContractRenderStage } from "./contract-render-status";
 
 export type LifecycleTransaction = <T>(run: (store: ProposalLifecycleStore) => Promise<T>) => Promise<T>;
-export type RenderContext = { signal: AbortSignal; active(): boolean; ensureOwned(): Promise<boolean> };
+export type RenderContext = { signal: AbortSignal; active(): boolean; ensureOwned(): Promise<boolean>;
+  startContractStage?(stage: ContractRenderStage): () => void };
 export type RenderHandler = (claim: RenderJobClaim, context: RenderContext) => Promise<void>;
 export type PdfAsset = { mediaId: string; mimeType: string; bytesBase64: string };
 export type PdfRenderInput = { kind: "pdf"; proposalId: string; revision: number; state: FrozenProposalSource["state"]; assets: (PdfAsset | PdfStreamAsset)[]; templateHash: string };
@@ -70,10 +72,12 @@ type RenderWorkerEnvironment = Readonly<Record<string, string | undefined>>;
 export function renderWorkerEnabled(environment: RenderWorkerEnvironment) { return environment.PERO_KP_ENABLED === "1" && environment.PERO_KP_WORKER_ENABLED === "1"; }
 
 /** Не создаёт таймеров до runOne/start; поддержанные handlers задаются явно при composition. */
-export function createRenderWorker({ queue, handlers, environment = () => process.env, timers = runtimeTimers, leaseMs = 60000, timeoutMs = 0 }: {
+export function createRenderWorker({ queue, handlers, environment = () => process.env, timers = runtimeTimers, leaseMs = 60000, timeoutMs = 0, contractIdleMs = 0 }: {
   queue: RenderQueue; handlers: Partial<Record<RenderKind, RenderHandler>>; environment?: () => RenderWorkerEnvironment; timers?: RenderWorkerTimers; leaseMs?: number; timeoutMs?: number;
+  contractIdleMs?: number;
 }) {
-  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 600000) lifecycleFailure("KP_WORKER_SETTINGS_INVALID", 400);
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 300000 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 600000 ||
+    !Number.isSafeInteger(contractIdleMs) || contractIdleMs < 0 || contractIdleMs > 600_000) lifecycleFailure("KP_WORKER_SETTINGS_INVALID", 400);
   let busy = false;
   const kinds = (["PDF", "CONTRACT"] as const).filter(kind => typeof handlers[kind] === "function");
   async function runOne(): Promise<"disabled" | "idle" | "succeeded" | "failed"> {
@@ -81,7 +85,8 @@ export function createRenderWorker({ queue, handlers, environment = () => proces
     if (busy || !kinds.length) return "idle";
     busy = true;
     let claim: RenderJobClaim | null = null, active = true, lost = false, renewing = false;
-    let cancelHeartbeat = () => {}, cancelDeadline = () => {};
+    let contractStage: ContractRenderStage = "PREPARE";
+    let cancelHeartbeat = () => {}, cancelDeadline = () => {}, cancelIdle = () => {};
     const controller = new AbortController();
     try {
       claim = await queue.claim(kinds, randomUUID(), leaseMs);
@@ -89,6 +94,26 @@ export function createRenderWorker({ queue, handlers, environment = () => proces
       const owned = claim;
       let rejectInterrupted: (error: Error) => void = () => {};
       const interrupted = new Promise<never>((_resolve, reject) => { rejectInterrupted = reject; });
+      let phase = 0;
+      const startContractStage = owned.kind === "CONTRACT" && contractIdleMs > 0 ? (stage: ContractRenderStage) => {
+        const current = ++phase;
+        contractStage = stage;
+        const progress = () => {
+          if (!active || lost || current !== phase) return;
+          cancelIdle();
+          cancelIdle = timers.timeout(() => {
+            if (!active || lost || current !== phase) return;
+            const { code, message } = contractRenderError(stage, true);
+            const error = new ProposalLifecycleError(code, 504, message);
+            active = false;
+            controller.abort(error);
+            rejectInterrupted(error);
+          }, contractIdleMs);
+        };
+        progress();
+        return progress;
+      } : undefined;
+      startContractStage?.("PREPARE");
       const ensureOwned = async () => {
         if (!active || lost) return false;
         if (!renderWorkerEnabled(environment())) {
@@ -109,7 +134,8 @@ export function createRenderWorker({ queue, handlers, environment = () => proces
       }, timeoutMs);
       const handler = handlers[owned.kind];
       if (!handler) lifecycleFailure("KP_JOB_HANDLER_MISSING");
-      await Promise.race([Promise.resolve().then(() => handler(owned, { signal: controller.signal, active: () => active && !lost, ensureOwned })), interrupted]);
+      await Promise.race([Promise.resolve().then(() => handler(owned, { signal: controller.signal,
+        active: () => active && !lost, ensureOwned, startContractStage })), interrupted]);
       active = false;
       if (lost || !await queue.completed(owned.id)) lifecycleFailure("KP_JOB_NOT_COMPLETED", 502);
       return "succeeded";
@@ -117,10 +143,13 @@ export function createRenderWorker({ queue, handlers, environment = () => proces
       active = false; controller.abort();
       if (claim && !lost) {
         const known = error instanceof ProposalLifecycleError;
-        await queue.fail(claim, { code: known ? error.code : "KP_RENDER_FAILED", terminal: known && error.status < 500, retryMs: Math.min(60000, 1000 * 2 ** Math.min(claim.attempt, 6)) }).catch(() => false);
+        const retryMs = claim.kind === "CONTRACT" ? Math.min(300_000, 30_000 * 2 ** Math.min(claim.attempt - 1, 4))
+          : Math.min(60_000, 1000 * 2 ** Math.min(claim.attempt, 6));
+        const code = known ? error.code : claim.kind === "CONTRACT" ? contractRenderError(contractStage, false).code : "KP_RENDER_FAILED";
+        await queue.fail(claim, { code, terminal: known && error.status < 500, retryMs }).catch(() => false);
       }
       return "failed";
-    } finally { active = false; cancelHeartbeat(); cancelDeadline(); busy = false; }
+    } finally { active = false; cancelHeartbeat(); cancelDeadline(); cancelIdle(); busy = false; }
   }
   async function runBatch(limit = 5) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) lifecycleFailure("KP_WORKER_BATCH_INVALID", 400);

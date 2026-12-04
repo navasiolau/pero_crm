@@ -3,7 +3,7 @@ import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3
 import { storageConfiguration } from "@/lib/s3";
 import { apiFailure, KpApiError } from "./api-contract";
 import { PDF_MAX_BYTES, spoolPdf, type PdfFileSource } from "./pdf-io";
-import type { Readable } from "node:stream";
+import { Readable } from "node:stream";
 
 export const KP_ARTIFACT_MAX_BYTES = PDF_MAX_BYTES;
 export type ArtifactStorageObject = { id?: string; proposalId?: string | null; contractId?: string | null;
@@ -64,7 +64,7 @@ export function createProposalArtifactStorage(options: { maxBytes?: number; time
     return { bucket: config.bucket, client: options.client?.(config) ?? new S3Client({ endpoint: config.endpoint, region: config.region, forcePathStyle: true, maxAttempts: 1,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey } }) };
   }
-  async function* openRead(artifact: ArtifactStorageObject, authorize: Authorize, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
+  async function* openRead(artifact: ArtifactStorageObject, authorize: Authorize, signal?: AbortSignal, progress?: () => void): AsyncGenerator<Uint8Array> {
     const binding = validate(artifact, maxBytes); await authorize();
     const { client, bucket } = target(binding);
     const ioSignal = boundedSignal(signal);
@@ -87,6 +87,7 @@ export function createProposalArtifactStorage(options: { maxBytes?: number; time
           size += chunk.byteLength;
           if (size > artifact.size || size > maxBytes) return apiFailure("KP_ARTIFACT_CHECKSUM", 410, "Документ не прошёл проверку целостности");
           hash.update(chunk); if (pending) yield pending; pending = chunk;
+          if (chunk.byteLength) progress?.();
         }
       } finally { stream.destroy?.(); }
       ioSignal.throwIfAborted();
@@ -105,12 +106,12 @@ export function createProposalArtifactStorage(options: { maxBytes?: number; time
     finally { ioSignal.removeEventListener("abort", abort); stream?.destroy?.(); client.destroy?.(); }
   }
   const facts = <T extends ArtifactStorageObject>(artifact: T): { id: T["id"]; storageBinding: T["storageBinding"]; key: string; sha256: string; size: number } => ({ id: artifact.id, storageBinding: artifact.storageBinding, key: artifact.key, sha256: artifact.sha256, size: artifact.size });
-  async function verifyArtifact<T extends ArtifactStorageObject>(artifact: T, authorize: Authorize, signal?: AbortSignal) {
-    for await (const _chunk of openRead(artifact, authorize, signal)) { void _chunk; }
+  async function verifyArtifact<T extends ArtifactStorageObject>(artifact: T, authorize: Authorize, signal?: AbortSignal, progress?: () => void) {
+    for await (const _chunk of openRead(artifact, authorize, signal, progress)) { void _chunk; }
     return facts(artifact);
   }
-  async function read(artifact: ArtifactStorageObject, authorize: Authorize, signal?: AbortSignal) {
-    const chunks: Buffer[] = []; for await (const chunk of openRead(artifact, authorize, signal)) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks);
+  async function read(artifact: ArtifactStorageObject, authorize: Authorize, signal?: AbortSignal, progress?: () => void) {
+    const chunks: Buffer[] = []; for await (const chunk of openRead(artifact, authorize, signal, progress)) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks);
   }
   async function downloadFile(artifact: ArtifactStorageObject, authorize: Authorize, signal?: AbortSignal) {
     const file = await spoolPdf(openRead(artifact, authorize, signal), artifact, signal);
@@ -118,7 +119,7 @@ export function createProposalArtifactStorage(options: { maxBytes?: number; time
   }
   return {
     binding: () => bindingFor(configuration()), read, openRead, downloadFile, verify: verifyArtifact,
-    async uploadAndVerify<T extends ArtifactStorageObject>(artifact: T, source: Uint8Array | PdfFileSource, authorize: Authorize, signal?: AbortSignal) {
+    async uploadAndVerify<T extends ArtifactStorageObject>(artifact: T, source: Uint8Array | PdfFileSource, authorize: Authorize, signal?: AbortSignal, progress?: () => void) {
       const binding = validate(artifact, maxBytes);
       if (source instanceof Uint8Array) verify(source, artifact);
       else if (source.size !== artifact.size || source.sha256 !== artifact.sha256) return apiFailure("KP_ARTIFACT_CHECKSUM", 410, "Документ не прошёл проверку целостности");
@@ -127,15 +128,26 @@ export function createProposalArtifactStorage(options: { maxBytes?: number; time
       const ioSignal = boundedSignal(signal);
       let body: Uint8Array | Readable | undefined;
       try {
-        body = source instanceof Uint8Array ? source : await source.openRead(ioSignal);
+        if (source instanceof Uint8Array && progress) {
+          const bytes = source, report = progress, chunkSize = 64 * 1024;
+          body = Readable.from((function* () {
+            for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+              ioSignal.throwIfAborted();
+              yield bytes.subarray(offset, offset + chunkSize);
+              report();
+            }
+          })(), { objectMode: false });
+        } else body = source instanceof Uint8Array ? source : await source.openRead(ioSignal);
         ioSignal.throwIfAborted();
         await client.send(new PutObjectCommand({ Bucket: bucket, Key: artifact.key, Body: body, ContentLength: artifact.size,
           ContentType: "mimeType" in artifact ? String(artifact.mimeType) : "application/octet-stream", IfNoneMatch: "*",
           ChecksumSHA256: Buffer.from(artifact.sha256, "hex").toString("base64") }),
         { abortSignal: ioSignal });
+        progress?.();
       } catch { /* Неизвестный ACK допустим только при успешном readback с hash/size. */ }
       finally { if (body && !(body instanceof Uint8Array)) body.destroy(); client.destroy?.(); }
-      await authorize(); ioSignal.throwIfAborted(); return verifyArtifact(artifact, authorize, ioSignal);
+      ioSignal.throwIfAborted();
+      await authorize(); return verifyArtifact(artifact, authorize, ioSignal, progress);
     },
   };
 }

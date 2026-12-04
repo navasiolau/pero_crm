@@ -29,7 +29,8 @@ import { createContractWorkflow } from "./contract-workflow";
 import { createPostgresContractStore } from "./contract-store";
 import { createContractModelPort } from "./contract-model";
 import type { ContractScope, ContractClaim, ContractVerifiedArtifact } from "./contract-ports";
-import type { ContractObject } from "./contract-types";
+import { ContractWorkflowError, type ContractObject } from "./contract-types";
+import { contractRenderError, type ContractRenderStage } from "./contract-render-status";
 
 const lifecycleJson = (value: unknown) => JSON.parse(JSON.stringify(value)) as LifecycleObject;
 export function kpLifecyclePorts(scope: Parameters<typeof lifecycleSecurity>[0]) {
@@ -48,14 +49,14 @@ export function kpLifecyclePorts(scope: Parameters<typeof lifecycleSecurity>[0])
   } satisfies LifecyclePorts & ReturnType<typeof lifecycleSecurity>;
 }
 
-async function frozenAssets(source: Pick<FrozenProposalSource, "media">, authorize: () => Promise<unknown>, signal?: AbortSignal) {
+async function frozenAssets(source: Pick<FrozenProposalSource, "media">, authorize: () => Promise<unknown>, signal?: AbortSignal, progress?: () => void) {
   const total = source.media.reduce((sum, media) => sum + media.size, 0);
   if (!Number.isSafeInteger(total) || total > KP_RENDER_LIMITS.totalAssetBytes) return apiFailure("KP_RENDER_ASSET_LIMIT", 413, "Слишком большой объём изображений КП");
   const storage = createProposalMediaS3Storage(), assets: { mediaId: string; mimeType: MediaMime; bytesBase64: string }[] = [];
   for (const media of source.media) {
     await authorize();
     if (!isProposalMediaMime(media.mimeType)) return apiFailure("KP_RENDER_ASSET_INVALID", 410, "Формат сохранённого изображения недоступен");
-    const bytes = await storage.read(parseMediaBinding(media.binding), { key: media.key, sha256: media.sha256, size: media.size, mimeType: media.mimeType }, signal);
+    const bytes = await storage.read(parseMediaBinding(media.binding), { key: media.key, sha256: media.sha256, size: media.size, mimeType: media.mimeType }, signal, progress);
     if (!bytes) return apiFailure("KP_MEDIA_UNAVAILABLE", 410, "Изображение версии недоступно");
     await authorize(); assets.push({ mediaId: media.id, mimeType: media.mimeType, bytesBase64: bytes.toString("base64") });
   }
@@ -78,15 +79,26 @@ function frozenAssetStreams(source: Pick<FrozenProposalSource, "media">, authori
       } };
   });
 }
-const renderInput = async (source: { proposalId: string; revision: number; state: unknown; media: FrozenProposalSource["media"]; template: { templateHash: string } }, authorize: () => Promise<unknown>, signal?: AbortSignal): Promise<SavedProposalRenderInput> => {
+const renderInput = async (source: { proposalId: string; revision: number; state: unknown; media: FrozenProposalSource["media"]; template: { templateHash: string } }, authorize: () => Promise<unknown>, signal?: AbortSignal, progress?: () => void): Promise<SavedProposalRenderInput> => {
   if (!source.state || typeof source.state !== "object" || !("items" in source.state) || !Array.isArray(source.state.items))
     return apiFailure("KP_RENDER_SOURCE_INVALID", 410, "Снимок КП недоступен");
   return { kind: "pdf", proposalId: source.proposalId, revision: source.revision, state: source.state as SavedProposalRenderInput["state"],
-    assets: await frozenAssets(source, authorize, signal), templateHash: source.template.templateHash };
+    assets: await frozenAssets(source, authorize, signal, progress), templateHash: source.template.templateHash };
 };
 
 export async function kpContractWorkflow(scope: ContractScope, context?: KpApiContext, claim?: ContractClaim, ownership?: RenderContext) {
   const storage = createProposalArtifactStorage(), security = lifecycleSecurity("kp:contracts:generate");
+  async function stage<T>(name: ContractRenderStage, run: (options: { signal?: AbortSignal; onProgress?: () => void }) => Promise<T>) {
+    const options = { signal: ownership?.signal, onProgress: ownership?.startContractStage?.(name) };
+    try { return await run(options); }
+    catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof KpApiError || error instanceof ContractWorkflowError || error instanceof ProposalLifecycleError) throw error;
+      const stalled = error instanceof Error && error.message === "KP_RENDER_STALLED";
+      const { code, message } = contractRenderError(name, stalled);
+      throw new ContractWorkflowError(code, stalled ? 504 : 502, message);
+    }
+  }
   const guard = async () => {
     if (claim) {
       if (ownership && (!ownership.active() || !await ownership.ensureOwned())) return apiFailure("KP_JOB_LEASE_LOST", 409, "Задание больше не принадлежит обработчику");
@@ -127,31 +139,33 @@ export async function kpContractWorkflow(scope: ContractScope, context?: KpApiCo
       },
     },
     io: {
-      async renderPdf(source) {
-        await guard(); const input = await renderInput(source, guard, ownership?.signal);
-        const result = await renderProposalBundle(input, rendererOptions(ownership?.signal)); await guard();
+      renderPdf: source => stage("APPENDIX", async options => {
+        await guard(); const input = await renderInput(source, guard, options.signal, options.onProgress);
+        const result = await renderProposalBundle(input, options); await guard();
         return { bytes: result.bytes, pages: result.pages };
-      },
-      async retainedPdf(source) {
+      }),
+      retainedPdf: source => stage("STORAGE", async ({ signal, onProgress }) => {
         await guard();
         const artifact = await withMutationTransaction(async tx => {
           if (claim) await assertRenderJobClaimInTransaction(tx, claim, security);
           const row = source.retainedPdfArtifactId ? await tx.proposalArtifact.findFirst({ where: { id: source.retainedPdfArtifactId, proposalId: source.proposalId, kind: "PDF", state: "READY", deletedAt: null } }) : null;
           if (!row) return apiFailure("KP_PDF_UNAVAILABLE", 410, "Принятый PDF КП недоступен"); return row;
         });
-        return storage.read(artifact, guard, ownership?.signal);
-      },
-      async rasterizePdf(bytes) { await guard(); const result = await rasterizeRetainedPdf(Buffer.from(bytes), rendererOptions(ownership?.signal)); await guard(); return result.pages; },
-      async generateDocx(settings, summary, profile, rendered) {
+        return storage.read(artifact, guard, signal, onProgress);
+      }),
+      rasterizePdf: bytes => stage("APPENDIX", async options => {
+        await guard(); const result = await rasterizeRetainedPdf(Buffer.from(bytes), options); await guard(); return result.pages;
+      }),
+      generateDocx: (settings, summary, profile, rendered) => stage("DOCX", async options => {
         await guard(); assertContractRenderBudget(KP_RENDER_LIMITS, { settings, summary, profile }, rendered);
         const result = await renderContractDocx({ kind: "docx", settings, summary, profile,
           rendered: rendered.map(source => ({ id: source.id, imagesBase64: source.images.map(image => Buffer.from(image).toString("base64")) })),
-          templateHash: getKpTemplateIdentity().templateHash }, rendererOptions(ownership?.signal));
+          templateHash: getKpTemplateIdentity().templateHash }, options);
         await guard(); return result.bytes;
-      },
-      async uploadAndVerify(artifact, bytes): Promise<ContractVerifiedArtifact> {
-        return { ...await storage.uploadAndVerify(artifact, bytes, guard, ownership?.signal), storageBinding: artifact.storageBinding };
-      },
+      }),
+      uploadAndVerify: (artifact, bytes) => stage("STORAGE", async ({ signal, onProgress }): Promise<ContractVerifiedArtifact> => ({
+        ...await storage.uploadAndVerify(artifact, bytes, guard, signal, onProgress), storageBinding: artifact.storageBinding,
+      })),
     },
   });
 }
@@ -180,9 +194,13 @@ let stop: (() => void) | undefined;
 export function startKpRenderRuntime() {
   if (!isKpEnabled() || process.env.PERO_KP_WORKER_ENABLED !== "1") return;
   if (stop) return;
-  worker ??= createRenderWorker({ queue: createPrismaRenderQueue(withMutationTransaction), handlers: {
+  worker ??= createRenderWorker({ queue: createPrismaRenderQueue(withMutationTransaction), contractIdleMs: KP_RENDER_LIMITS.contractIdleMs, handlers: {
     PDF: pdfHandler,
-    CONTRACT: async (claim, ownership) => { const workflow = await kpContractWorkflow("kp:contracts:generate", undefined, { ...claim, kind: "CONTRACT" }, ownership); await workflow.runClaim({ ...claim, kind: "CONTRACT" }); },
+    CONTRACT: async (claim, ownership) => {
+      const contract = { ...claim, kind: "CONTRACT" as const };
+      const workflow = await kpContractWorkflow("kp:contracts:generate", undefined, contract, ownership);
+      await workflow.runClaim(contract, ownership.signal);
+    },
   } });
   stop = worker.start();
 }

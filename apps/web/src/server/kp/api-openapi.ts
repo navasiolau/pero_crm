@@ -65,7 +65,7 @@ export const kpApiSchemas = {
   KpVersion: { type: "object", required: ["id", "revision", "createdAt", "trigger", "isAccepted", "pdfArtifactId"], properties: {
     id, revision, createdAt: { type: "string", format: "date-time" }, trigger: { enum: ["PDF", "CONTRACT", "IMPORT"] }, isAccepted: { type: "boolean" }, pdfArtifactId: nullableString } },
   KpJob: { type: "object", required: ["id", "state"], properties: { id, state: { enum: ["PENDING", "PROCESSING", "SUCCEEDED", "FAILED", "CANCELLED"] },
-    error: nullableString, result: { type: ["object", "null"], properties: { artifactId: id, versionId: id, fileName: { type: "string" }, mimeType: { type: "string" }, downloadUrl: { type: "string" } } } } },
+    error: nullableString, errorCode: nullableString, result: { type: ["object", "null"], properties: { artifactId: id, versionId: id, fileName: { type: "string" }, mimeType: { type: "string" }, downloadUrl: { type: "string" } } } } },
   KpContractSave: { ...contractGenerate, properties: { ...contractProperties, settings: record }, required: [...contractGenerate.required, "settings"] },
   KpContractGenerate: contractGenerate,
 } as const;

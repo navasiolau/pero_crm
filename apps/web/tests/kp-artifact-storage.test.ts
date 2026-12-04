@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { PassThrough, Readable } from "node:stream";
 import type { S3Client } from "@aws-sdk/client-s3";
 import { GetObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -16,6 +18,44 @@ const configuration = { mode: "s3" as const, endpoint: "https://storage.example.
 const artifact: ArtifactStorageObject & { id: string } = { id: "artifact", proposalId: "proposal", contractId: null,
   storageBinding: { endpoint: configuration.endpoint, bucket: configuration.bucket, region: configuration.region }, key: "kp/proposals/proposal/exports/job-1-artifact.pdf",
   sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, mimeType: "application/pdf" };
+
+test("загрузка договора передаёт прогресс и отменяет зависшее подтверждение S3", async () => {
+  const document = Buffer.alloc(160 * 1024, 97), controller = new AbortController();
+  let stored: Buffer | undefined, stallPut = false, uploads = 0, downloads = 0, progress = 0;
+  const server = createServer(async (request, response) => {
+    if (request.method === "PUT") {
+      uploads++;
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      stored = Buffer.concat(chunks);
+      if (stallPut) { setImmediate(() => controller.abort()); return; }
+      response.end();
+    } else {
+      downloads++;
+      response.setHeader("content-length", document.length);
+      response.end(stored);
+    }
+  }).listen(0, "127.0.0.1");
+  try {
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const localConfig = { ...configuration, endpoint: `http://127.0.0.1:${address.port}` };
+    const storage = createProposalArtifactStorage({ configuration: () => localConfig });
+    const metadata = { ...artifact, proposalId: null, contractId: "test-contract", storageBinding: storage.binding(),
+      key: "kp/contracts/test-contract/exports/job-1-artifact.docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      sha256: createHash("sha256").update(document).digest("hex"), size: document.length };
+    await storage.uploadAndVerify(metadata, document, async () => {}, AbortSignal.timeout(10_000), () => { progress++; });
+    assert.deepEqual(stored, document);
+    assert.ok(progress >= 4);
+    stallPut = true;
+    await assert.rejects(storage.uploadAndVerify({ ...metadata, key: metadata.key.replace("-1-", "-2-") }, document,
+      async () => {}, AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]), () => { progress++; }));
+    assert.ok(controller.signal.aborted);
+    assert.equal(uploads, 2);
+    assert.equal(downloads, 1);
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => { server.close(() => resolve()); }); }
+});
 
 test("abort after HTTP headers destroys a slow artifact body and rejects promptly", async () => {
   const stream = new PassThrough(), controller = new AbortController(); let destroyed = 0;

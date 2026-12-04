@@ -50,6 +50,8 @@ export function contractWorkflowFixture(initialSources = [source("cp_a")]) {
     },
     createJob: async input => { state.jobs.set(input.id, { id: input.id, kind: "CONTRACT", contractId: input.contractId, state: "PENDING", dedupeKey: input.dedupeKey,
       payload: toJson(input.payload), result: null, attempts: 0, maxAttempts: 5, leaseOwner: null, leaseUntil: null }); },
+    activeJobs: async contractId => structuredClone([...state.jobs.values()].filter(job => job.contractId === contractId &&
+      (job.state === "PENDING" || job.state === "PROCESSING"))),
     job: async id => structuredClone(state.jobs.get(id) ?? null), artifact: async id => structuredClone(state.artifacts.get(id) ?? null),
     createPendingArtifact: async artifact => { state.artifacts.set(artifact.id, structuredClone(artifact)); },
     makeArtifactReady: async id => { const row = state.artifacts.get(id); if (!row || row.state !== "PENDING") throw Error("Not pending"); row.state = "READY"; },

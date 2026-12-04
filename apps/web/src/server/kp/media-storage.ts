@@ -8,7 +8,7 @@ import { KP_IMAGE_MAX_BYTES, ProposalMediaError, mediaSha256, parseMediaBinding,
 export interface ProposalMediaStorage {
   currentBinding(): MediaBinding;
   putIfAbsent(binding: MediaBinding, object: MediaObject, bytes: Buffer): Promise<void>;
-  read(binding: MediaBinding, object: MediaObject, signal?: AbortSignal): Promise<Buffer | null>;
+  read(binding: MediaBinding, object: MediaObject, signal?: AbortSignal, progress?: () => void): Promise<Buffer | null>;
   openRead?(binding: MediaBinding, object: MediaObject, signal?: AbortSignal): AsyncIterable<Uint8Array>;
 }
 
@@ -91,9 +91,14 @@ export function createProposalMediaS3Storage(options: {
       } catch { throw new ProposalMediaError("KP_MEDIA_STORAGE_FAILED"); }
       finally { release(); }
     },
-    async read(binding, object, signal) {
+    async read(binding, object, signal, progress) {
       try {
-        const chunks: Buffer[] = []; for await (const chunk of openRead(binding, object, signal)) chunks.push(Buffer.from(chunk)); return Buffer.concat(chunks);
+        const chunks: Buffer[] = [];
+        for await (const chunk of openRead(binding, object, signal)) {
+          chunks.push(Buffer.from(chunk));
+          if (chunk.byteLength) progress?.();
+        }
+        return Buffer.concat(chunks);
       } catch (error) {
         if (error && typeof error === "object" && "name" in error && ["NoSuchKey", "NotFound"].includes(String(error.name))) return null;
         if (error instanceof ProposalMediaError) throw error;

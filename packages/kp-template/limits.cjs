@@ -6,4 +6,4 @@ module.exports = Object.freeze({ requestBytes: bytes, docxRequestBytes: bytes,
   totalAssetBytes: bytes, pdfBytes: bytes,
   docxSources: Number.MAX_SAFE_INTEGER, docxPngBytes: bytes, docxTotalPngBytes: bytes,
   docxBytes: bytes, rasterPageBytes: bytes,
-  deadlineMs: 0, queue: 4 });
+  deadlineMs: 0, contractIdleMs: 300_000, workerStopMs: 10_000, queue: 4 });
