@@ -45,6 +45,7 @@ export interface ProductCard {
   canAccessDraft?: boolean;
   statusChangedAt: string;
   expectedPrice: string | null;
+  ownPercentageAmount?: string | null;
     quantity: number;
   engineerName: string | null;
   engineerId: string | null;

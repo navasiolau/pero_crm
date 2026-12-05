@@ -77,7 +77,7 @@ export function SinglePercentageRow({productId,kind,section,canManage,canViewAll
   const showSum=section.state==="DRAFT"||displaySum!==null||rateMissing;
   if (!canViewAll) {
     const recipient = section.ownMember;
-    const amount = recipient?.amount ?? section.ownInstallationPreview ?? null;
+    const amount = recipient?.amount ?? null;
     const assignedName = section.assignee?.name ?? "Не назначен";
     return (
       <section aria-label={`${label}: процентная оплата`} data-single-percentage-kind={kind} className="min-w-0">

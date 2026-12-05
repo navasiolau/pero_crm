@@ -3,9 +3,9 @@ import { calculateWholeProductPercentage } from "@/lib/product-percentage-ceil";
 import {canViewProductMoney} from "@/lib/product-financial-access";
 import { Prisma, type PrismaClient, type Role } from "@prisma/client";
 import { MAX_PRODUCT_PERCENTAGE_RATE } from "@/lib/product-percentage-rate-limit";
-import { singleProductPercentagePreview } from "@/lib/single-product-percentage-ui";
 import type { ProductPercentageView, ProductPercentageSectionView } from "@/lib/product-percentage-view";
-import { PERCENTAGE_STAGE_POLICY } from "./stage-policy";
+import { PERCENTAGE_STAGE_KINDS, PERCENTAGE_STAGE_POLICY } from "./stage-policy";
+import { percentageReachedHistory, personalProductPercentage } from "./personal-payment";
 import { hasAnyRole, MANAGER_ROLES } from "@/lib/roles";
 import { prisma } from "@/lib/prisma";
 import { fileVisibilityWhere, productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
@@ -20,6 +20,7 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       percentageConfigs: { include: { participants: { include: { user: { select: { name: true } } } } } },
       percentageCompletions: { include: { shares: { include: percentageAmountInclude } } },
       stagePayPools: { where: { kind: "ENGINEERING" }, include: { settlement: true } },
+      statusHistory: percentageReachedHistory,
       files: { where: { AND:[fileVisibilityWhere(visibilityActor),{ fileName: { endsWith: ".b3d", mode: "insensitive" } }] }, select: { id: true }, take: 1 },
     } });
   if (!product) throw new Error("Изделие не найдено");
@@ -29,9 +30,9 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["ENGINEER"] } }, select: { id: true, name: true } }) : [],
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["WORKER"] } }, select: { id: true, name: true } }) : [],
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["MOUNTER"] } }, select: { id: true, name: true } }) : [],
-    financeView ? null : readOwnPercentageAccruals(database, actor.id, product),
+    financeView ? null : readOwnPercentageAccruals(database, actor.id, [product]),
   ]);
-  const sections = Object.fromEntries((["ENGINEERING","ASSEMBLY", "INSTALLATION"] as const).map((kind) => {
+  const sections = Object.fromEntries(PERCENTAGE_STAGE_KINDS.map((kind) => {
     const policy=PERCENTAGE_STAGE_POLICY[kind];
     const config = product.percentageConfigs.find((row) => row.kind === kind);
     const completion = product.percentageCompletions.find((row) => row.kind === kind);
@@ -71,24 +72,9 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       const member=members.find(row=>row.userId===assignee!.userId);
       if(member)member.amount=calculateWholeProductPercentage({kind,unitPrice:product.expectedPrice?.toString()??null,quantity,rate:config?.ratePercent?.toString()??null})?.amount??null;
     }
-    const actualAccrual = ownAccruals?.get(kind) ?? null;
     const ownMember = financeView
       ? members.find(row => row.userId === actor.id && assignee?.userId === actor.id) ?? null
-      : actualAccrual?.amount != null ? actualAccrual : null;
-    const canSeeInstallationPreview = !financeView && kind === "INSTALLATION" &&
-      product.status !== "DONE" && product.project.currency === "BYN" && actualAccrual === null &&
-      assignee?.userId === actor.id && assignee.active && assignee.eligible && actor.roles.includes("MOUNTER");
-    const ownInstallationPreview = canSeeInstallationPreview
-      ? singleProductPercentagePreview({
-        state: "DRAFT",
-        kind,
-        version: 4,
-        unitPrice: product.expectedPrice?.toString() ?? null,
-        quantity,
-        rate: config?.ratePercent?.toString() ?? null,
-        frozenTotal: null,
-      })
-      : null;
+      : personalProductPercentage(actor, product, kind, ownAccruals?.get(product.id)?.get(kind));
     const amounts = displayCompletion?.shares.map(row => effectivePercentageAmount(row)) ?? [];
     const effectiveTotal = amounts.length && amounts.every(value => value !== null)
       ? amounts.reduce<Prisma.Decimal>((sum, value) => sum.plus(value!), new Prisma.Decimal(0)).toString()
@@ -111,7 +97,7 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
       members: financeView ? members : [], revision: config?.revision ?? 0,
       canManage: manager&&product.status!=="DONE",
       canTransfer: false,
-      ownMember, ownInstallationPreview, legacyPaidSummary,
+      ownMember, legacyPaidSummary,
       skippedSnapshot: editableAfterSkip && financeView ? { completedAt: completion.completedAt.toISOString(), reason: completion.reason,
         price: completion.priceSnapshot?.toString() ?? null, ratePercent: completion.ratePercentSnapshot?.toString() ?? null,
         productCurrency: completion.productCurrency,

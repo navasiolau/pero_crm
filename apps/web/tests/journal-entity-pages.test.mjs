@@ -42,6 +42,7 @@ const boundaries = {
   "@/server/works/queries": "export const listWorkPriceOptions=async()=>[];export const listProductWorkOperations=async()=>({});",
   "@/server/products/cover-actions": "export const deleteProductSketchAction=()=>{throw Error('UNEXPECTED_WRITE')};",
   "@/server/product-percentage-pay/queries": "export const getProductPercentageView=async()=>({hasB3d:false,noModel:true,sections:{ENGINEERING:{ownMember:null},ASSEMBLY:{ownMember:null},INSTALLATION:{ownMember:null}}});",
+  "@/server/product-percentage-pay/personal-payment": "export const getOwnProductPercentageTotals=async()=>new Map();",
   "../../logistics/workspace-data": "export const loadLogisticsWorkspace=async()=>null;",
   "@/components/journal/journal": "import{state}from'journal-page-fixture';export function Journal({scope}){state.journalRenders.push(scope);return <div data-fixture-journal={scope.kind} data-scope-id={scope.id}/>}",
 };

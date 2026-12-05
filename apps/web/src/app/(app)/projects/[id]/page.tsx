@@ -51,6 +51,7 @@ import {ProjectDeleteButton} from '@/components/project-delete-button';
 import { ProjectInlineHeading } from "@/components/project-inline-fields";
 import { OverviewTab } from "./overview-tab";
 import { ProductsTab } from "./products-tab";
+import { getOwnProductPercentageTotals } from "@/server/product-percentage-pay/personal-payment";
 import { TasksTab } from "./tasks-tab";
 
 export const dynamic = "force-dynamic";
@@ -85,7 +86,7 @@ export default async function ProjectPage({
 
   const stockExpenses = showFinance ? await loadProjectStockExpenses(session.user, project.id, prisma) : [];
 
-  const [clients, managers, engineers, workers, contributions, priceItems, economics, cashAccounts, expenseArticles, materialsGroups] =
+  const [clients, managers, engineers, workers, contributions, priceItems, economics, cashAccounts, expenseArticles, materialsGroups, personalTotals] =
     await Promise.all([
       listClients(session.user),
       listManagers(),
@@ -111,6 +112,7 @@ export default async function ProjectPage({
       showMaterials
         ? getProjectMaterialsBatch(project.products.map((product) => product.id), session.user)
         : Promise.resolve([]),
+      getOwnProductPercentageTotals({ id: session.user.id, roles: role }, project.products.map(product => product.id)),
     ]);
 
   const pluginTabs = await Promise.all(
@@ -252,6 +254,7 @@ export default async function ProjectPage({
               canAccessDraft: product.canAccessDraft,
               statusChangedAt: product.statusChangedAt.toISOString(),
               expectedPrice: product.expectedPrice?.toString() ?? null,
+              ownPercentageAmount: personalTotals.get(product.id) ?? null,
               quantity: product.quantity,
               engineerName: product.engineer?.name ?? null,
               engineerId: product.engineerId,

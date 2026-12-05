@@ -7,6 +7,7 @@ import {canViewProductMoney} from "@/lib/product-financial-access";
 import { ListParamsProvider } from "@/lib/list-params";
 import { listPreferences } from "@/server/list-preferences";
 import { listEngineers } from "@/server/projects/queries";
+import { getOwnProductPercentageTotals } from "@/server/product-percentage-pay/personal-payment";
 import {
   listProductFilterOptions,
   listProducts,
@@ -46,6 +47,9 @@ export default async function ProductsPage({
     listProductFilterOptions(session.user.id, role),
     listEngineers(),
   ]);
+  const personalTotals = view === "kanban"
+    ? await getOwnProductPercentageTotals({ id: session.user.id, roles: role }, result.rows.map(product => product.id))
+    : null;
 
   return (
     <ListParamsProvider key={session.user.id} section="products" initialQuery={state.query} preference={state.value}>
@@ -60,6 +64,7 @@ export default async function ProductsPage({
         status: product.status,
         statusChangedAt: product.statusChangedAt.toISOString(),
         expectedPrice: product.expectedPrice?.toString() ?? null,
+        ownPercentageAmount: personalTotals?.get(product.id) ?? null,
         quantity: product.quantity,
         currency: product.project.currency,
         projectId: product.project.id,
