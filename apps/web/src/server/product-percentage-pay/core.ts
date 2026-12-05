@@ -12,7 +12,7 @@ import { prisma } from "@/lib/prisma";
 import { dispatchEvent } from "@/server/plugins/events";
 import { notifyOrg, notifyPerson } from "@/server/notifications/notify";
 import { formatAmount } from "@/lib/format";
-import { PERCENTAGE_STAGE_POLICY } from "./stage-policy";
+import { PERCENTAGE_REACHED_STATUSES, PERCENTAGE_STAGE_POLICY } from "./stage-policy";
 import { captureDirectPercentage, settleSkippedPercentage, type PercentageAccrualEffects } from "./direct-completion";
 import { isPermanentUnassignedCompletion } from "./skip-reason";
 import { writeChangeLogInTransaction } from "@/server/changelog/writer";
@@ -78,8 +78,7 @@ export async function captureProductPercentageCompletion(tx: Tx, actor: DomainAc
   if (existing && isPermanentUnassignedCompletion(existing)) return existing.state;
   if (existing) return settleSkippedPercentage(tx, actor, productId, kind, statusAtCompletion, effects);
   // Read the original status before the new transition, never its already-written target.
-  const reached: ProductStatus[] = kind === "ENGINEERING" ? ["PRODUCTION", "STORAGE", "INSTALLATION", "DONE"]
-    : kind === "ASSEMBLY" ? ["STORAGE", "INSTALLATION", "DONE"] : ["DONE"];
+  const reached = PERCENTAGE_REACHED_STATUSES[kind];
   const status = originalStatus ?? (await tx.product.findUnique({ where: { id: productId }, select: { status: true } }))?.status;
   if (status && reached.includes(status)) return "LEGACY_PROTECTED";
   if (await tx.productStatusHistory.findFirst({ where: { productId, OR: [

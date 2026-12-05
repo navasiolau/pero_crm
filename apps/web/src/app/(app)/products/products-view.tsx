@@ -21,6 +21,7 @@ export interface ProductRow {
   status: ProductStatus;
   statusChangedAt: string;
   expectedPrice: string | null;
+  ownPercentageAmount?: string | null;
   quantity: number;
   currency: string;
   projectId: string;

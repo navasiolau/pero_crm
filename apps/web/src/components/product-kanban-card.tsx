@@ -18,6 +18,7 @@ export interface ProductKanbanCardData {
   title: string;
   statusChangedAt: string;
   expectedPrice: string | null;
+  ownPercentageAmount?: string | null;
   quantity?: number;
   engineerName: string | null;
   sketchFile: SketchFilePreview | null;
@@ -94,6 +95,11 @@ export function ProductKanbanCard({
             {formatAmount(product.expectedPrice, currency)} / шт.
           </div>
         ) : null}
+        {product.ownPercentageAmount != null && (
+          <strong data-slot="product-personal-payment" className="text-sm font-bold tabular-nums text-primary">
+            {formatAmount(product.ownPercentageAmount, "BYN")}
+          </strong>
+        )}
       </div>
     </Card>{fileViewer.viewer}</>
   );

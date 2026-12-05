@@ -4,6 +4,7 @@ import { after, before, test } from "node:test";
 import type { Prisma, ProductPercentageKind } from "@prisma/client";
 import { createPostgresFixture, rejectedSql, type PostgresRows } from "./postgres.fixture";
 import { NO_ASSIGNEE_COMPLETION_REASON } from "../../src/server/product-percentage-pay/skip-reason";
+import { getOwnProductPercentageTotals } from "../../src/server/product-percentage-pay/personal-payment";
 
 let fixture: Awaited<ReturnType<typeof createPostgresFixture>>;
 let core: typeof import("../../src/server/product-percentage-pay/core");
@@ -79,10 +80,10 @@ test("percentage/installation-preview-reassignment-and-single-accrual", async ()
   } });
   const view = async (actor: { id: string; roles: typeof original.roles }) =>
     (await views.getProductPercentageView(actor, product.id, tx)).sections.INSTALLATION;
-  assert.equal((await view(original)).ownInstallationPreview, (await view(c.actor)).total);
-  assert.equal((await view(original)).ownInstallationPreview, "38.00");
+  assert.equal((await view(original)).ownMember?.amount, (await view(c.actor)).total);
+  assert.equal((await view(original)).ownMember?.amount, "38.00");
   assert.equal((await view(original)).currentRatePercent, null);
-  assert.equal((await view(replacement)).ownInstallationPreview, null);
+  assert.equal((await view(replacement)).ownMember, null);
   assert.equal(await tx.payrollEntry.count({ where: { productId: product.id } }), 0);
 
   const assignment = await patch.patchProductPercentageCore(c.actor, {
@@ -90,16 +91,71 @@ test("percentage/installation-preview-reassignment-and-single-accrual", async ()
     expectedValue: original.id, expectedRevision: 1, clientMutationId: randomUUID(),
   }, tx);
   assert.equal(assignment.ok, true);
-  assert.equal((await view(original)).ownInstallationPreview, null);
-  assert.equal((await view(replacement)).ownInstallationPreview, "38.00");
+  assert.equal((await view(original)).ownMember, null);
+  assert.equal((await view(replacement)).ownMember?.amount, "38.00");
   for (const status of ["DONE", "INSTALLATION", "DONE"] as const) {
     assert.equal((await statuses.changeProductStatusTransaction(tx, c.actor, product.id, status)).ok, true);
   }
   const accrued = await view(replacement);
-  assert.equal(accrued.ownInstallationPreview, null);
   assert.equal(accrued.ownMember?.amount, "38.00");
   assert.equal((await view(original)).ownMember, null);
   assert.equal(await tx.payrollEntry.count({ where: { productId: product.id, scheme: "PRODUCT_PERCENT_INSTALLATION" } }), 1);
+}));
+
+test("percentage/personal-pay-card-and-kanban", async () => fixture.rollback(async (tx, rows) => {
+  const c = await context(rows);
+  const [engineer, , mounter] = c.recipients;
+  const together = await rows.user("assembly-and-installation", ["WORKER", "MOUNTER"]);
+  const replacement = await rows.user("new-assembler", ["WORKER"]);
+  const product = await rows.product("personal-pay", c.project.id, {
+    status: "DESIGN", expectedPrice: "1000", quantity: 3,
+    engineerId: engineer.id, assemblerId: together.id, mounterId: together.id,
+  });
+  await tx.productPercentageConfig.createMany({ data: kinds.map((kind, index) => ({
+    productId: product.id, kind, ratePercent: ["5", "4", "1.25"][index], revision: 1,
+  })) });
+  const card = async (actor: { id: string; roles: typeof together.roles }, kind: ProductPercentageKind) =>
+    (await views.getProductPercentageView(actor, product.id, tx)).sections[kind];
+  const onBoard = async (actor: { id: string; roles: typeof together.roles }) =>
+    (await getOwnProductPercentageTotals(actor, [product.id], tx)).get(product.id);
+  const setStatus = async (status: "PRODUCTION" | "STORAGE" | "INSTALLATION" | "DONE") =>
+    assert.equal((await statuses.changeProductStatusTransaction(tx, c.actor, product.id, status)).ok, true);
+
+  assert.equal((await card(engineer, "ENGINEERING")).ownMember?.amount, "50.00");
+  assert.equal(await onBoard(engineer), "50.00");
+  assert.equal(await onBoard(together), undefined);
+  assert.equal(await tx.payrollEntry.count({ where: { productId: product.id } }), 0);
+
+  await setStatus("PRODUCTION");
+  assert.equal((await card(together, "ASSEMBLY")).ownMember?.amount, "120.00");
+  assert.equal((await card(together, "INSTALLATION")).ownMember?.amount, "38.00");
+  assert.equal(await onBoard(together), "158.00");
+  assert.equal(await onBoard(mounter), undefined);
+  assert.equal((await card(together, "ASSEMBLY")).currentRatePercent, null);
+  assert.equal((await card(together, "ENGINEERING")).ownMember, null);
+
+  await setStatus("STORAGE");
+  const adjusted = await patch.patchProductPercentageCore(c.actor, {
+    productId: product.id, kind: "ASSEMBLY", field: "ratePercent", value: "5",
+    expectedValue: "4", expectedRevision: 1, clientMutationId: randomUUID(),
+  }, tx);
+  assert.equal(adjusted.ok, true);
+  assert.equal(await onBoard(together), "188.00");
+  const reassigned = await patch.patchProductPercentageCore(c.actor, {
+    productId: product.id, kind: "ASSEMBLY", field: "assigneeId", value: replacement.id,
+    expectedValue: together.id, expectedRevision: 2, clientMutationId: randomUUID(),
+  }, tx);
+  assert.equal(reassigned.ok, true);
+  assert.equal((await card(together, "ASSEMBLY")).ownMember?.amount, "150.00");
+  assert.equal(await onBoard(together), "38.00");
+  assert.equal((await card(replacement, "ASSEMBLY")).ownMember, null);
+  assert.equal(await onBoard(replacement), undefined);
+
+  for (const status of ["DONE", "INSTALLATION", "DONE"] as const) await setStatus(status);
+  assert.equal(await onBoard(together), "38.00");
+  assert.equal(await onBoard(engineer), "50.00");
+  assert.equal(await tx.payrollEntry.count({ where: { productId: product.id, percentageCompletionShareId: { not: null } } }), 3);
+  assert.equal(await tx.payrollEntry.count({ where: { productId: product.id, percentageAdjustmentId: { not: null } } }), 1);
 }));
 
 test("percentage/null-config-vs-zero-and-late-settlement", async () => fixture.rollback(async (tx, rows) => {

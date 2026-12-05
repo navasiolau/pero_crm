@@ -26,35 +26,51 @@ const kindByScheme = new Map<string, ProductPercentageKind>([
   ["PERCENT_PROJECT", "ENGINEERING"],
 ]);
 
-/** Учитываем проведённые начисления и их знаковые корректировки по получателю. */
-export async function readOwnPercentageAccruals(db: Reader, userId: string, product: ProductIdentity) {
-  const legacyShare = { userId, settlement: { productId: product.id, projectId: product.projectId } };
-  const shareSelect = { select: { settlement: { select: { pool: { select: { kind: true } } } } } } as const;
+/** Учитываем проведённые начисления и их знаковые корректировки по получателю и изделию. */
+export async function readOwnPercentageAccruals(db: Reader, userId: string, products: readonly ProductIdentity[]) {
+  const result = new Map<string, Map<ProductPercentageKind, ProductPercentageOwnMemberView>>();
+  if (!products.length) return result;
+  const projectByProduct = new Map(products.map(product => [product.id, product.projectId]));
+  const scope = {
+    productId: { in: [...projectByProduct.keys()] },
+    projectId: { in: [...new Set(projectByProduct.values())] },
+  };
+  const legacyShare = { userId, settlement: scope };
+  const shareSelect = {
+    select: { settlement: { select: { productId: true, projectId: true, pool: { select: { kind: true } } } } },
+  } as const;
   const entries = await db.payrollEntry.findMany({
     where: { userId, OR: [
-      { productId: product.id, projectId: product.projectId, scheme: { in: [...kindByScheme.keys()] } },
+      { ...scope, scheme: { in: [...kindByScheme.keys()] } },
       { settlementShare: legacyShare },
       { compensates: { userId, settlementShare: legacyShare } },
     ] },
     select: {
-      ...moneySelect, scheme: true, user: { select: { name: true } },
+      ...moneySelect, productId: true, projectId: true, scheme: true, user: { select: { name: true } },
       settlementShare: shareSelect,
       compensates: { select: { settlementShare: shareSelect } },
     },
   });
-  const byKind = new Map<ProductPercentageKind, typeof entries>();
+  const byProduct = new Map<string, Map<ProductPercentageKind, typeof entries>>();
   for (const entry of entries) {
-    const share = entry.settlementShare ?? entry.compensates?.settlementShare;
-    const kind = share?.settlement.pool.kind ?? kindByScheme.get(entry.scheme);
-    if (!kind) continue;
+    const settlement = (entry.settlementShare ?? entry.compensates?.settlementShare)?.settlement;
+    const productId = settlement?.productId ?? entry.productId;
+    const projectId = settlement?.projectId ?? entry.projectId;
+    const kind = settlement?.pool.kind ?? kindByScheme.get(entry.scheme);
+    if (!kind || !productId || !projectId || projectByProduct.get(productId) !== projectId) continue;
+    const byKind = byProduct.get(productId) ?? new Map<ProductPercentageKind, typeof entries>();
+    byProduct.set(productId, byKind);
     const group = byKind.get(kind);
     if (group) group.push(entry);
     else byKind.set(kind, [entry]);
   }
-  const result = new Map<ProductPercentageKind, ProductPercentageOwnMemberView>();
-  for (const [kind, rows] of byKind) {
-    // Наличие начисления важно даже без сохранённого BYN-эквивалента.
-    result.set(kind, { userId, name: rows[0].user.name, amount: totalAccrualByn(rows) });
+  for (const [productId, byKind] of byProduct) {
+    const amounts = new Map<ProductPercentageKind, ProductPercentageOwnMemberView>();
+    for (const [kind, rows] of byKind) {
+      // Наличие начисления важно даже без сохранённого BYN-эквивалента.
+      amounts.set(kind, { userId, name: rows[0].user.name, amount: totalAccrualByn(rows) });
+    }
+    result.set(productId, amounts);
   }
   return result;
 }

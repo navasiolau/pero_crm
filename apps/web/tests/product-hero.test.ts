@@ -42,6 +42,7 @@ test("shared kanban card preserves information and stays compact without an imag
       title: "Длинное название шкафа",
       statusChangedAt: new Date().toISOString(),
       expectedPrice: "1200.00",
+      ownPercentageAmount: "50.00",
       engineerName: "Инженер",
       sketchFile: null,
     },
@@ -56,5 +57,6 @@ test("shared kanban card preserves information and stays compact without an imag
   assert.match(html, /Проект P-10 · Клиент/);
   assert.match(html, /Инженер: Инженер/);
   assert.match(html, /data-has-image="false"/);
+  assert.match(html, /<strong data-slot="product-personal-payment" class="[^"]*font-bold[^"]*">50 BYN<\/strong>/);
   assert.doesNotMatch(html, /data-slot="product-kanban-image"/);
 });
