@@ -5,11 +5,10 @@ import { Prisma, type PrismaClient, type Role } from "@prisma/client";
 import { MAX_PRODUCT_PERCENTAGE_RATE } from "@/lib/product-percentage-rate-limit";
 import type { ProductPercentageView, ProductPercentageSectionView } from "@/lib/product-percentage-view";
 import { PERCENTAGE_STAGE_KINDS, PERCENTAGE_STAGE_POLICY } from "./stage-policy";
-import { percentageReachedHistory, personalProductPercentage } from "./personal-payment";
+import { percentageReachedHistory, readPersonalProductPercentages } from "./personal-payment";
 import { hasAnyRole, MANAGER_ROLES } from "@/lib/roles";
 import { prisma } from "@/lib/prisma";
 import { fileVisibilityWhere, productVisibilityWhere, resolveVisibilityActor } from "@/server/access/visibility";
-import { readOwnPercentageAccruals } from "@/server/payroll/product-accruals";
 
 type Reader = Pick<PrismaClient, "product" | "task" | "productPercentageParticipant" | "user" | "payrollEntry">;
 export async function getProductPercentageView(actor: { id: string; roles: Role[] }, productId: string,
@@ -26,11 +25,11 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
   if (!product) throw new Error("Изделие не найдено");
   const manager = hasAnyRole(actor.roles, MANAGER_ROLES);
   const financeView = canViewProductMoney(actor.roles);
-  const [engineers, assemblers, mounters, ownAccruals] = await Promise.all([
+  const [engineers, assemblers, mounters, personal] = await Promise.all([
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["ENGINEER"] } }, select: { id: true, name: true } }) : [],
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["WORKER"] } }, select: { id: true, name: true } }) : [],
     manager ? database.user.findMany({ where: { active: true, roles: { hasSome: ["MOUNTER"] } }, select: { id: true, name: true } }) : [],
-    financeView ? null : readOwnPercentageAccruals(database, actor.id, [product]),
+    financeView ? null : readPersonalProductPercentages(database, actor, [product]),
   ]);
   const sections = Object.fromEntries(PERCENTAGE_STAGE_KINDS.map((kind) => {
     const policy=PERCENTAGE_STAGE_POLICY[kind];
@@ -74,7 +73,7 @@ export async function getProductPercentageView(actor: { id: string; roles: Role[
     }
     const ownMember = financeView
       ? members.find(row => row.userId === actor.id && assignee?.userId === actor.id) ?? null
-      : personalProductPercentage(actor, product, kind, ownAccruals?.get(product.id)?.get(kind));
+      : personal?.get(product.id)?.get(kind) ?? null;
     const amounts = displayCompletion?.shares.map(row => effectivePercentageAmount(row)) ?? [];
     const effectiveTotal = amounts.length && amounts.every(value => value !== null)
       ? amounts.reduce<Prisma.Decimal>((sum, value) => sum.plus(value!), new Prisma.Decimal(0)).toString()
