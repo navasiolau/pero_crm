@@ -158,6 +158,36 @@ test("percentage/personal-pay-card-and-kanban", async () => fixture.rollback(asy
   assert.equal(await tx.payrollEntry.count({ where: { productId: product.id, percentageAdjustmentId: { not: null } } }), 1);
 }));
 
+test("percentage/legacy-status-marker-without-payment", async () => fixture.rollback(async (tx, rows) => {
+  const c = await context(rows);
+  const [engineer] = c.recipients;
+  const product = await rows.product("legacy-installation", c.project.id, {
+    status: "INSTALLATION", expectedPrice: "1000", quantity: 3, engineerId: engineer.id,
+  });
+  await tx.productStatusHistory.create({ data: { productId: product.id, fromStatus: null, toStatus: "PRODUCTION" } });
+  const marker = await tx.productPercentageCompletion.create({ data: {
+    productId: product.id, kind: "ENGINEERING", state: "LEGACY_PROTECTED", statusAtCompletion: "PRODUCTION",
+    reason: "Этап пройден до прямых долей или уже оплачен прежним способом", productCurrency: "BYN",
+  } });
+  await tx.productPercentageConfig.create({ data: { productId: product.id, kind: "ENGINEERING", ratePercent: "5", revision: 1 } });
+  const card = async () => (await views.getProductPercentageView(engineer, product.id, tx)).sections.ENGINEERING;
+  const board = async () => (await getOwnProductPercentageTotals(engineer, [product.id], tx)).get(product.id);
+
+  assert.equal((await card()).ownMember?.amount, "50.00");
+  assert.equal((await card()).ratePercent, null);
+  assert.equal(await board(), "50.00");
+  const productPayroll = { productId: product.id };
+  assert.equal(await tx.payrollEntry.count({ where: productPayroll }), 0);
+  assert.equal(await core.captureProductPercentageCompletion(tx, c.actor, product.id, "ENGINEERING", "DONE"), "LEGACY_PROTECTED");
+  assert.equal(await tx.payrollEntry.count({ where: productPayroll }), 0);
+  assert.deepEqual(await tx.productPercentageCompletion.findUnique({ where: { id: marker.id } }), marker);
+
+  await tx.payrollEntry.create({ data: { userId: engineer.id, projectId: c.project.id,
+    scheme: "PERCENT_PROJECT", amount: "70", bynAmount: "70", currency: "BYN", month: "2000-01" } });
+  assert.equal((await card()).ownMember, null);
+  assert.equal(await board(), undefined);
+}));
+
 test("percentage/null-config-vs-zero-and-late-settlement", async () => fixture.rollback(async (tx, rows) => {
   const c = await context(rows);
   for (const rate of [undefined, null, "0"] as const) {

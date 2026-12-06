@@ -116,6 +116,52 @@ test("доска пакетно складывает суммы назначен
   assert.deepEqual(await getOwnProductPercentageTotals(stranger, ids, db), new Map());
 });
 
+test("историческая отметка без начисления оставляет назначенному инженеру расчёт по сохранённой ставке", async () => {
+  const engineer = { id: "current", name: "Инженер", roles: ["ENGINEER"] as Role[], active: true };
+  const former = { ...engineer, id: "former", name: "Прежний инженер" };
+  const product = {
+    id: "legacy", projectId: "project", project: { id: "project", stage: "IN_WORK", currency: "BYN" },
+    status: "INSTALLATION", quantity: 3, expectedPrice: "1000", noModel: false, files: [],
+    engineerId: engineer.id, engineer, assemblerId: null, assembler: null, mounterId: null, mounter: null,
+    stagePayPools: [], statusHistory: [{ fromStatus: null, toStatus: "PRODUCTION" }],
+    percentageConfigs: [{ kind: "ENGINEERING", ratePercent: "5", revision: 1 }],
+    percentageCompletions: [{ kind: "ENGINEERING", state: "LEGACY_PROTECTED", recipientId: null, shares: [],
+      reason: "Этап пройден до прямых долей или уже оплачен прежним способом", productCurrency: "BYN" }],
+  };
+  const ledger: Parameters<typeof fixtureModel>[0] = [];
+  const db = { task: fixtureModel([]), productPercentageParticipant: fixtureModel([]),
+    product: { ...fixtureModel([product]), findFirst: async () => product }, user: fixtureModel([]),
+    payrollEntry: fixtureModel(ledger),
+  } as unknown as ViewReader;
+  const card = async (viewer: { id: string; roles: Role[] }) =>
+    (await getProductPercentageView(viewer, product.id, db)).sections.ENGINEERING;
+  const board = async (viewer: typeof engineer) =>
+    (await getOwnProductPercentageTotals(viewer, [product.id], db)).get(product.id);
+
+  assert.equal((await card(engineer)).ownMember?.amount, "50.00");
+  assert.equal((await card(engineer)).ratePercent, null);
+  assert.equal((await card({ id: "manager", roles: ["ADMIN"] })).total, "50.00");
+  assert.equal(await board(engineer), "50.00");
+  assert.equal((await card(former)).ownMember, null);
+  assert.equal(await board(former), undefined);
+
+  ledger.push({ userId: former.id, user: former, productId: product.id, projectId: product.projectId,
+    scheme: "PRODUCT_PERCENT_ENGINEERING", amount: "70", bynAmount: null, currency: "BYN" });
+  assert.equal((await card(engineer)).ownMember, null);
+  assert.equal(await board(engineer), undefined);
+  assert.equal((await card(former)).ownMember?.amount, "70.00");
+  assert.equal(await board(former), undefined);
+
+  Object.assign(ledger[0], { productId: null, scheme: "PERCENT_PROJECT" });
+  assert.equal((await card(engineer)).ownMember, null);
+  assert.equal(await board(engineer), undefined);
+
+  ledger.pop();
+  product.status = "DONE";
+  assert.equal((await card(engineer)).ownMember, null);
+  assert.equal(await board(engineer), undefined);
+});
+
 test("DONE закрывает поля процента и получателя уже в серверной проекции",async()=>{
  const product={id:"p",status:"DONE",quantity:3,expectedPrice:"1000",project:{currency:"BYN"},noModel:false,files:[],stagePayPools:[],percentageCompletions:[],engineerId:null,engineer:null,assemblerId:null,assembler:null,mounterId:null,mounter:null,percentageConfigs:[]};
  const db={task:{findMany:async()=>[]},productPercentageParticipant:{findMany:async()=>[]},product:{findFirst:async()=>product},user:{findMany:async()=>[]},payrollEntry:{findMany:async()=>[]}} as unknown as ViewReader;

@@ -75,6 +75,37 @@ export async function readOwnPercentageAccruals(db: Reader, userId: string, prod
   return result;
 }
 
+/** Для исторических отметок достаточно знать, есть ли запись оплаты этапа. */
+export async function readPostedPercentageStages(db: Reader, products: readonly ProductIdentity[]) {
+  const result = new Map<string, Set<ProductPercentageKind>>();
+  if (!products.length) return result;
+  const projectByProduct = new Map(products.map(product => [product.id, product.projectId]));
+  const entries = await db.payrollEntry.findMany({
+    where: { OR: [
+      { productId: { in: [...projectByProduct.keys()] }, scheme: { in: [...kindByScheme.keys()] } },
+      { projectId: { in: [...new Set(projectByProduct.values())] }, scheme: "PERCENT_PROJECT" },
+    ] },
+    select: { productId: true, projectId: true, scheme: true },
+  });
+  const projectPercentages = new Set<string>();
+  const record = (productId: string, kind: ProductPercentageKind) => {
+    const kinds = result.get(productId) ?? new Set<ProductPercentageKind>();
+    kinds.add(kind);
+    result.set(productId, kinds);
+  };
+  for (const { productId, projectId, scheme } of entries) {
+    if (scheme === "PERCENT_PROJECT" && projectId) projectPercentages.add(projectId);
+    if (!productId || !projectByProduct.has(productId)) continue;
+    if (projectId !== null && projectByProduct.get(productId) !== projectId) continue;
+    const kind = kindByScheme.get(scheme);
+    if (kind) record(productId, kind);
+  }
+  for (const product of products) {
+    if (projectPercentages.has(product.projectId)) record(product.id, "ENGINEERING");
+  }
+  return result;
+}
+
 export async function readOwnTaskAccruals(db: Reader, userId: string, product: ProductIdentity, taskIds: string[]) {
   const byTask = new Map<string, Accrual[]>();
   if (!taskIds.length) return new Map<string, string | null>();
