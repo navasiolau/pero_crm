@@ -30,6 +30,31 @@ test("браузер и агент получают одно активное з
   assert.deepEqual(await workflow.requestExport(agent, request), joined);
 });
 
+test("эквивалентное сохранение даёт квитанцию и сохраняет активное задание", async () => {
+  const { f, workflow, request, saved, claim } = await prepare();
+  const operationId = randomUUID();
+  const body = { ...request, expectedRevision: Number(saved.revision), clientBaseline: String(saved.clientBaseline), operationId };
+  const existing = structuredClone(f.state.contract);
+  assert.deepEqual(await workflow.saveDraft(contractActor, body), saved);
+  assert.deepEqual(f.state.receipts.get(operationId)?.result, saved);
+  assert.deepEqual(await workflow.saveDraft(contractActor, body), saved);
+  assert.deepEqual(f.state.contract, existing);
+  await workflow.runClaim(claim);
+  assert.equal(f.state.jobs.get(claim.id)?.state, "SUCCEEDED");
+  assert.equal(f.state.versions.length, 1);
+});
+
+test("изменение условий после запроса создаёт новую ревизию и останавливает прежний выпуск", async () => {
+  const { f, workflow, request, saved, claim } = await prepare();
+  const updated = await workflow.saveDraft(contractActor, { ...request, operationId: randomUUID(),
+    expectedRevision: Number(saved.revision), clientBaseline: String(saved.clientBaseline),
+    settings: { ...request.settings, city: "Минск" } });
+  assert.equal(updated.revision, Number(saved.revision) + 1);
+  await assert.rejects(workflow.runClaim(claim), error =>
+    error instanceof ContractWorkflowError && error.code === "CONTRACT_CLIENT_OR_DRAFT_CHANGED");
+  assert.equal(f.state.versions.length, 0);
+});
+
 test("идентификация выпуска поддерживает большой сохранённый снимок", async () => {
   const fixture = contractWorkflowFixture();
   fixture.state.sources[0].state.largeDescription = "a".repeat(2 * 1024 * 1024);

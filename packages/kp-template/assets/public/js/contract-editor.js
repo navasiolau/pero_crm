@@ -198,9 +198,11 @@
             }
             var draft = memoryDrafts[documentId];
             var matchingDraft = draft && stored && draft.clientBaseline === stored.clientBaseline && draft.revision === stored.revision;
-            settings = M.normalizeSettings(matchingDraft ? draft.settings : stored && stored.settings, primaryState, documentId);
+            var confirmed = M.normalizeSettings(stored && stored.settings, primaryState, documentId);
+            settings = matchingDraft ? M.normalizeSettings(draft.settings, primaryState, documentId) : M.clone(confirmed);
             if (settings.proposalIds[0] !== documentId) settings.proposalIds = [documentId].concat(settings.proposalIds.filter(function (id) { return id !== documentId; }));
-            revision = 0; savedRevision = -1;
+            revision = 0;
+            savedRevision = stored && stored.contractId && JSON.stringify(confirmed) === JSON.stringify(settings) ? revision : -1;
             await loadSources();
             if (token !== openToken) return;
             render();

@@ -142,10 +142,21 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
       if (request.clientBaseline !== contractClientBaseline(loaded.oldSources, loaded.clients)) contractFailure("CONTRACT_CLIENT_CHANGED", "Реквизиты клиента изменились — обновите форму");
       const settings = ports.model.normalizeSettings(request.settings, loaded.primary.state, request.documentId);
       if (!sameIds(settings.proposalIds, idList(request.sourceRefs))) contractFailure("CONTRACT_SOURCE_CHANGED", "Список КП не совпадает с выбранными источниками");
-      const stored = captureContractSettings(settings, loaded.defaults, loaded.primary.clientId, loaded.stored);
-      const saved = await tx.saveDraft({ id: loaded.contract?.id ?? randomUUID(), primaryId: request.documentId, expectedRevision: request.expectedRevision,
-        create: !loaded.contract, settings: json(stored), sourceIds: settings.proposalIds, actorId: actor.id });
+      const previous = loaded.contract
+        ? applyContractDefaults(loaded.previousSettings, loaded.defaults, loaded.primary.clientId, loaded.stored, true)
+        : null;
+      const unchanged = previous && contractFingerprint(previous) === contractFingerprint(settings) ? loaded.contract : null;
+      const saved = unchanged ?? await tx.saveDraft({
+        id: loaded.contract?.id ?? randomUUID(), primaryId: request.documentId, expectedRevision: request.expectedRevision,
+        create: !loaded.contract, settings: json(captureContractSettings(settings, loaded.defaults, loaded.primary.clientId, loaded.stored)),
+        sourceIds: settings.proposalIds, actorId: actor.id,
+      });
       const result = json({ contractId: saved.id, revision: saved.revision, sourceRefs: request.sourceRefs, clientBaseline: contractClientBaseline(loaded.sources, loaded.clients) });
+      const receipt = { actorId: actor.id, tokenId: actor.tokenId ?? null, fingerprint, result };
+      if (unchanged) {
+        await tx.writeReceipt(request.operationId, request.documentId, "contract.draft.save", actor, receipt, { kind: "receipt", changes: [] });
+        return result;
+      }
       const affected = [...new Map([...loaded.oldSources, ...loaded.sources].map(source => [source.proposalId, source])).values()];
       const checkpoint = affected.every(source => source.project && !source.deletedAt && !source.project.deletedAt)
         ? { contractId: saved.id, primaryId: request.documentId, expectedRevision: saved.revision,
@@ -156,9 +167,9 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
       const reversal = checkpoint && (loaded.contract
         ? savedContractDraftReversal.command({ ...checkpoint, settings: loaded.contract.settings, sourceIds: loaded.previousSettings.proposalIds })
         : createdContractDraftReversal.command({ ...checkpoint, sourceIds: settings.proposalIds, expectedDeletedAt: null, hide: true }));
-      await tx.writeReceipt(request.operationId, request.documentId, "contract.draft.save", actor, { actorId: actor.id, tokenId: actor.tokenId ?? null, fingerprint, result },
+      await tx.writeReceipt(request.operationId, request.documentId, "contract.draft.save", actor, receipt,
         {...contractJournalHints(saved.id,settings.number,[...loaded.oldSources,...loaded.sources]),actor:{type:'user',id:principal.id,name:principal.name},
-          before:loaded.contract?applyContractDefaults(loaded.previousSettings,loaded.defaults,loaded.primary.clientId,loaded.stored,true):null,after:settings},reversal);
+          before:previous,after:settings},reversal);
       return result;
     });
   }
