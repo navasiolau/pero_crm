@@ -1,4 +1,7 @@
 import type { ApiAction } from "./api-contract";
+import type { ContractRenderStage } from "./contract-render-status";
+import type { ContractClaim } from "./contract-ports";
+import { RendererHttpError, type RendererPhase } from "./renderer-client";
 
 const classes = new Set(["Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "URIError", "EvalError", "AggregateError",
   "DatabaseError", "PrismaClientKnownRequestError", "PrismaClientUnknownRequestError", "PrismaClientInitializationError",
@@ -26,16 +29,45 @@ function frames(stack: unknown): string[] {
   }).slice(0, 5);
 }
 
+function errorFacts(error: unknown) {
+  const fields = error && typeof error === "object" ? error as Record<string, unknown> : {};
+  const meta = fields.meta && typeof fields.meta === "object" ? fields.meta as Record<string, unknown> : {};
+  const code = allowed(fields.code, codes) ?? allowed(fields.errorCode, codes);
+  const sqlState = [fields.code, fields.sqlState, fields.sqlstate, meta.code, meta.sqlState, meta.sqlstate]
+    .map(value => allowed(value, sqlStates)).find(value => value !== undefined);
+  return { fields, code, sqlState };
+}
+
 export function reportKpApiError(error: unknown, action: ApiAction | undefined, surface: "session" | "bearer"): void {
   try {
-    const fields = error && typeof error === "object" ? error as Record<string, unknown> : {};
-    const meta = fields.meta && typeof fields.meta === "object" ? fields.meta as Record<string, unknown> : {};
-    const code = allowed(fields.code, codes) ?? allowed(fields.errorCode, codes);
-    const sqlState = [fields.code, fields.sqlState, fields.sqlstate, meta.code, meta.sqlState, meta.sqlstate]
-      .map(value => allowed(value, sqlStates)).find(value => value !== undefined);
+    const { fields, code, sqlState } = errorFacts(error);
     console.error("KP_API_UNEXPECTED", { action, surface, errorClass: allowed(fields.name, classes) ?? "UnknownError",
       ...(code ? { code } : {}), ...(sqlState ? { sqlState } : {}), frames: frames(fields.stack) });
   } catch {
     // Ошибка диагностики не должна менять HTTP-ответ или запускать повтор бизнес-операции.
+  }
+}
+
+export type ContractRenderPhase = RendererPhase | "STAGE" | "CLAIM_BEFORE" | "CLAIM_AFTER" | "DOCX_INPUT";
+const contractRenderCodes = new Set([
+  "KP_RENDER_STALLED", "KP_RENDERER_CONFIGURATION_INVALID", "KP_RENDERER_SECRET_REQUIRED",
+  "KP_RENDERER_REQUEST_LIMIT", "KP_RENDERER_RESPONSE_EMPTY", "KP_RENDERER_RESPONSE_LIMIT", "KP_RENDERER_RESPONSE_INVALID",
+  "KP_RENDERER_PDF_INVALID", "KP_CONTRACT_RENDER_LIMIT", "KP_JOB_LEASE_LOST", "KP_JOB_ACTOR_MISMATCH",
+  "KP_JOB_SOURCE_MISMATCH", "KP_ARTIFACT_IO_FAILED", "KP_ARTIFACT_CHECKSUM", "KP_ARTIFACT_UNAVAILABLE",
+  "CONTRACT_STALLED_PREPARE", "CONTRACT_STALLED_APPENDIX", "CONTRACT_STALLED_DOCX", "CONTRACT_STALLED_STORAGE",
+]);
+
+export function reportContractRenderError(claim: ContractClaim, stage: ContractRenderStage, phase: ContractRenderPhase, error: unknown): void {
+  try {
+    const { fields, code, sqlState } = errorFacts(error);
+    const businessCode = allowed(fields.code, contractRenderCodes) ?? allowed(fields.message, contractRenderCodes);
+    const status = error instanceof RendererHttpError ? error.httpStatus : undefined;
+    console.error(JSON.stringify({
+      event: "KP_CONTRACT_RENDER_ATTEMPT_FAILED", jobId: claim.id, attempt: claim.attempt, stage, phase,
+      code: code ?? businessCode ?? (status ? "KP_RENDERER_HTTP_FAILED" : "KP_RENDER_ATTEMPT_FAILED"),
+      ...(status ? { status } : {}), ...(sqlState ? { sqlState } : {}),
+    }));
+  } catch {
+    // Диагностика не меняет исход попытки и порядок освобождения аренды.
   }
 }

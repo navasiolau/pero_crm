@@ -6,8 +6,18 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { PDF_MAX_BYTES, responseChunks, spoolPdf, type PdfStreamAsset } from './pdf-io';
 
-type RendererOptions = { fetcher?: typeof fetch; baseUrl?: string; secret?: string; signal?: AbortSignal; onProgress?: () => void };
+export type RendererPhase = "RPC_REQUEST" | "RPC_STATUS" | "RPC_READ" | "RPC_VALIDATE";
+type RendererAttempt = { jobId: string; attempt: number };
+type RendererOptions = {
+  fetcher?: typeof fetch; baseUrl?: string; secret?: string; signal?: AbortSignal; onProgress?: () => void;
+  trace?: RendererAttempt; onPhase?: (phase: RendererPhase) => void;
+};
+export class RendererHttpError extends Error {
+  constructor(readonly httpStatus: number, message: string) { super(message); }
+}
+
 async function requestRenderer(input: unknown, options: RendererOptions): Promise<InternalRenderOutput> {
+  options.onPhase?.("RPC_REQUEST");
   const base = new URL(options.baseUrl ?? process.env.PERO_KP_RENDERER_URL ?? 'http://kp-renderer:3100');
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') throw Error('KP_RENDERER_CONFIGURATION_INVALID');
   const secret = options.secret ?? process.env.PERO_KP_RENDERER_SECRET;
@@ -16,7 +26,8 @@ async function requestRenderer(input: unknown, options: RendererOptions): Promis
   const body = JSON.stringify(input), maxJsonBytes = isDocx ? KP_RENDER_LIMITS.docxRequestBytes : KP_RENDER_LIMITS.requestBytes;
   if (Buffer.byteLength(body) > maxJsonBytes) throw Error('KP_RENDERER_REQUEST_LIMIT');
   const headers = { 'content-type': 'application/json', 'x-pero-renderer-key': secret, 'x-pero-renderer-kind': isDocx ? 'docx' : 'pdf',
-    ...(options.onProgress ? { 'x-pero-renderer-progress': 'contract' } : {}) };
+    ...(options.onProgress ? { 'x-pero-renderer-progress': 'contract' } : {}),
+    ...(options.trace ? { 'x-pero-render-job': options.trace.jobId, 'x-pero-render-attempt': String(options.trace.attempt) } : {}) };
   const response = options.fetcher ? await options.fetcher(new URL('/v1/render', base), { method: 'POST', headers, body, signal: options.signal, cache: 'no-store', redirect: 'error' }) :
     await new Promise<Response>((resolve, reject) => {
       const request = (base.protocol === 'https:' ? httpsRequest : httpRequest)(new URL('/v1/render', base), { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) }, signal: options.signal, agent: false }, message => {
@@ -27,11 +38,13 @@ async function requestRenderer(input: unknown, options: RendererOptions): Promis
       request.on('information', ({ statusCode }) => { if (statusCode === 102) options.onProgress?.(); });
       request.end(body);
     });
+  options.onPhase?.("RPC_STATUS");
   if (!response.ok) {
     await response.body?.cancel();
-    if (response.status === 504 && options.onProgress) throw Error('KP_RENDER_STALLED');
-    throw Error(response.status === 429 ? 'Рендер занят. Повторите генерацию позже' : 'Не удалось сформировать документ');
+    if (response.status === 504 && options.onProgress) throw new RendererHttpError(response.status, 'KP_RENDER_STALLED');
+    throw new RendererHttpError(response.status, response.status === 429 ? 'Рендер занят. Повторите генерацию позже' : 'Не удалось сформировать документ');
   }
+  options.onPhase?.("RPC_READ");
   const reader = response.body?.getReader(); if (!reader) throw Error('KP_RENDERER_RESPONSE_EMPTY');
   let size = 0; const chunks: Buffer[] = [];
   try {
@@ -42,6 +55,7 @@ async function requestRenderer(input: unknown, options: RendererOptions): Promis
       if (part.value.length) options.onProgress?.();
     }
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+  options.onPhase?.("RPC_VALIDATE");
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   if (!value || typeof value !== 'object' || !('kind' in value) || !('pageCount' in value) || !('templateHash' in value) ||
     !Number.isSafeInteger(value.pageCount) || Number(value.pageCount) < 1 || value.templateHash !== getKpTemplateIdentity().templateHash) throw Error('KP_RENDERER_RESPONSE_INVALID');

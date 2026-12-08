@@ -4,6 +4,8 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { createKpApiHandler } from "../src/server/kp/api-router";
 import { KpApiError, type KpApiContext } from "../src/server/kp/api-contract";
+import { reportContractRenderError } from "../src/server/kp/api-error-report";
+import { RendererHttpError } from "../src/server/kp/renderer-client";
 
 const secret = "SYNTHETIC_PRIVATE_CLIENT_AND_TOKEN";
 const context: KpApiContext = {
@@ -80,6 +82,24 @@ test("node codes and top-level PostgreSQL SQLSTATE remain useful without raw mes
     ["KP_API_UNEXPECTED", { action: "pdf", surface: "bearer", errorClass: "DatabaseError", sqlState: "23505", frames: [] }],
     ["KP_API_UNEXPECTED", { action: "pdf", surface: "bearer", errorClass: "PrismaClientInitializationError", code: "P1001", frames: [] }],
   ]);
+});
+
+test("ошибки чтения ответа и проверки аренды различимы без реквизитов договора", t => {
+  const events: string[] = [];
+  t.mock.method(console, "error", (record: string) => { events.push(record); });
+  const claim = { kind: "CONTRACT" as const, id: "550e8400-e29b-41d4-a716-446655440000", attempt: 2, owner: secret };
+  reportContractRenderError(claim, "DOCX", "RPC_STATUS", new RendererHttpError(502, secret));
+  reportContractRenderError(claim, "DOCX", "CLAIM_AFTER", new Prisma.PrismaClientKnownRequestError(secret, {
+    code: "P2010", clientVersion: "6.19.3", meta: { code: "23514", message: secret },
+  }));
+  reportContractRenderError(claim, "DOCX", "RPC_READ", new Error("CONTRACT_" + secret));
+  const common = { event: "KP_CONTRACT_RENDER_ATTEMPT_FAILED", jobId: claim.id, attempt: 2, stage: "DOCX" };
+  assert.deepEqual(events.map(event => JSON.parse(event)), [
+    { ...common, phase: "RPC_STATUS", code: "KP_RENDERER_HTTP_FAILED", status: 502 },
+    { ...common, phase: "CLAIM_AFTER", code: "P2010", sqlState: "23514" },
+    { ...common, phase: "RPC_READ", code: "KP_RENDER_ATTEMPT_FAILED" },
+  ]);
+  assert.equal(events.some(event => event.includes(secret)), false);
 });
 
 test("expected KpApiError and Zod rejection do not emit server error reports", async t => {
