@@ -418,6 +418,41 @@ test('locked editor disables writes while original contract form loads current s
   } finally { await context.close(); }
 });
 
+test('saved contract opens in a second tab without a PUT and persists an actual change once', async () => {
+  reset();
+  doc.canEdit = false;
+  doc.project.stage = 'CONTRACT';
+  contractRevision = 9;
+  const first = await hostPage();
+  const second = await hostPage();
+  async function openForm(view) {
+    await view.page.getByRole('button', { name: 'Сгенерировать договор', exact: true }).click();
+    await expect(view.child.locator('#contract-city')).toBeEnabled();
+  }
+  async function closeForm(view) {
+    await view.child.getByRole('button', { name: 'Отмена', exact: true }).click();
+    await view.child.locator('#contractModal').waitFor({ state: 'hidden' });
+  }
+  const draftWrites = () => requests.filter(row => row.method === 'PUT' && row.path === '/api/kp/contracts').length;
+  try {
+    await openForm(first);
+    await openForm(second);
+    await closeForm(second);
+    await closeForm(first);
+    assert.equal(draftWrites(), 0);
+    assert.equal(contractRevision, 9);
+    await openForm(second);
+    await second.child.locator('#contract-city').fill('Минск');
+    await closeForm(second);
+    assert.equal(draftWrites(), 1);
+    assert.equal(contractRevision, 10);
+    assert.equal(contractSettings.city, 'Минск');
+  } finally {
+    await second.context.close();
+    await first.context.close();
+  }
+});
+
 test('unlinked contract form keeps immutable history reachable while draft editing is disabled', async () => {
   reset(); doc.canEdit = false; doc.project = null; const { context, page, child } = await hostPage();
   try {
