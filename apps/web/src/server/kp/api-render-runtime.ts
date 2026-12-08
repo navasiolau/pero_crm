@@ -31,6 +31,7 @@ import { createContractModelPort } from "./contract-model";
 import type { ContractScope, ContractClaim, ContractVerifiedArtifact } from "./contract-ports";
 import { ContractWorkflowError, type ContractObject } from "./contract-types";
 import { contractRenderError, type ContractRenderStage } from "./contract-render-status";
+import { reportContractRenderError, type ContractRenderPhase } from "./api-error-report";
 
 const lifecycleJson = (value: unknown) => JSON.parse(JSON.stringify(value)) as LifecycleObject;
 export function kpLifecyclePorts(scope: Parameters<typeof lifecycleSecurity>[0]) {
@@ -88,10 +89,19 @@ const renderInput = async (source: { proposalId: string; revision: number; state
 
 export async function kpContractWorkflow(scope: ContractScope, context?: KpApiContext, claim?: ContractClaim, ownership?: RenderContext) {
   const storage = createProposalArtifactStorage(), security = lifecycleSecurity("kp:contracts:generate");
-  async function stage<T>(name: ContractRenderStage, run: (options: { signal?: AbortSignal; onProgress?: () => void }) => Promise<T>) {
-    const options = { signal: ownership?.signal, onProgress: ownership?.startContractStage?.(name) };
+  async function stage<T>(name: ContractRenderStage, run: (options: {
+    signal?: AbortSignal; onProgress?: () => void; trace?: { jobId: string; attempt: number };
+    onPhase: (value: ContractRenderPhase) => void;
+  }) => Promise<T>) {
+    let phase: ContractRenderPhase = "STAGE";
+    const options = {
+      signal: ownership?.signal, onProgress: ownership?.startContractStage?.(name),
+      trace: claim ? { jobId: claim.id, attempt: claim.attempt } : undefined,
+      onPhase: (value: ContractRenderPhase) => { phase = value; },
+    };
     try { return await run(options); }
     catch (error) {
+      if (claim) reportContractRenderError(claim, name, phase, options.signal?.aborted ? options.signal.reason : error);
       options.signal?.throwIfAborted();
       if (error instanceof KpApiError || error instanceof ContractWorkflowError || error instanceof ProposalLifecycleError) throw error;
       const stalled = error instanceof Error && error.message === "KP_RENDER_STALLED";
@@ -157,11 +167,16 @@ export async function kpContractWorkflow(scope: ContractScope, context?: KpApiCo
         await guard(); const result = await rasterizeRetainedPdf(Buffer.from(bytes), options); await guard(); return result.pages;
       }),
       generateDocx: (settings, summary, profile, rendered) => stage("DOCX", async options => {
-        await guard(); assertContractRenderBudget(KP_RENDER_LIMITS, { settings, summary, profile }, rendered);
+        options.onPhase("CLAIM_BEFORE");
+        await guard();
+        options.onPhase("DOCX_INPUT");
+        assertContractRenderBudget(KP_RENDER_LIMITS, { settings, summary, profile }, rendered);
         const result = await renderContractDocx({ kind: "docx", settings, summary, profile,
           rendered: rendered.map(source => ({ id: source.id, imagesBase64: source.images.map(image => Buffer.from(image).toString("base64")) })),
           templateHash: getKpTemplateIdentity().templateHash }, options);
-        await guard(); return result.bytes;
+        options.onPhase("CLAIM_AFTER");
+        await guard();
+        return result.bytes;
       }),
       uploadAndVerify: (artifact, bytes) => stage("STORAGE", async ({ signal, onProgress }): Promise<ContractVerifiedArtifact> => ({
         ...await storage.uploadAndVerify(artifact, bytes, guard, signal, onProgress), storageBinding: artifact.storageBinding,

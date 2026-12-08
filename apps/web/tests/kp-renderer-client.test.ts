@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { getKpTemplateIdentity, type SavedProposalRenderInput } from '@pero/kp-template';
-import { renderProposalPdf, renderProposalBundle, renderContractDocx, rasterizeRetainedPdf } from '../src/server/kp/renderer-client';
+import { RendererHttpError, renderProposalPdf, renderProposalBundle, renderContractDocx, rasterizeRetainedPdf } from '../src/server/kp/renderer-client';
 
 const identity = getKpTemplateIdentity();
 const input: SavedProposalRenderInput = { kind: 'pdf', proposalId: 'proposal', revision: 4, state: { items: [] }, assets: [], templateHash: identity.templateHash };
@@ -28,6 +28,22 @@ test('клиент договора принимает промежуточны�
     assert.equal(progress, 1);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => { server.close(() => resolve()); }); }
 });
+test('попытка DOCX передаёт корреляцию и различает HTTP-отказ и некорректный результат', async () => {
+  const jobId = '550e8400-e29b-41d4-a716-446655440000';
+  const docx = { kind: 'docx' as const, settings: {}, summary: {}, profile: {}, rendered: [], templateHash: identity.templateHash };
+  const phases: string[] = [];
+  const attempt = { secret, trace: { jobId, attempt: 3 }, onPhase: (phase: string) => phases.push(phase) };
+  await assert.rejects(renderContractDocx(docx, { ...attempt, fetcher: async (_url, options) => {
+    const headers = new Headers(options?.headers);
+    assert.equal(headers.get('x-pero-render-job'), jobId);
+    assert.equal(headers.get('x-pero-render-attempt'), '3');
+    return new Response('private response body', { status: 502 });
+  } }), error => error instanceof RendererHttpError && error.httpStatus === 502 && !error.message.includes('private'));
+  assert.deepEqual(phases.splice(0), ['RPC_REQUEST', 'RPC_STATUS']);
+  await assert.rejects(renderContractDocx(docx, { ...attempt, fetcher: async () => new Response('{}') }), /KP_RENDERER_RESPONSE_INVALID/);
+  assert.deepEqual(phases, ['RPC_REQUEST', 'RPC_STATUS', 'RPC_READ', 'RPC_VALIDATE']);
+});
+
 test('web client calls only internal fixed endpoint and checks PDF identity before publication', async () => {
   let calls = 0;
   const result = await renderProposalPdf(input, { baseUrl: 'http://renderer.invalid:3100', secret, fetcher: async (url, options) => {

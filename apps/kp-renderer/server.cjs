@@ -123,8 +123,16 @@ function spawnIsolatedWorker(input, { deadlineMs = LIMITS.deadlineMs, signal, sp
     if (signal?.aborted) abort();
   });
 }
+function renderAttempt(headers) {
+  const jobId = headers['x-pero-render-job'], attempt = headers['x-pero-render-attempt'];
+  if (typeof jobId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(jobId) ||
+      typeof attempt !== 'string' || !/^[1-9][0-9]{0,9}$/.test(attempt)) return null;
+  return { jobId, attempt: Number(attempt) };
+}
+
 function createRendererServer({ secret, run = isolatedWorker, spoolRoot = process.env.PERO_KP_SPOOL_DIR ?? '/spool',
-  onUnconfirmedStop, contractIdleMs = LIMITS.contractIdleMs } = {}) {
+  onUnconfirmedStop, contractIdleMs = LIMITS.contractIdleMs,
+  report = event => console.info(JSON.stringify(event)) } = {}) {
   if (typeof secret !== 'string' || secret.length < 32) throw Error('KP_RENDER_SECRET_REQUIRED');
   let active = 0, recovering = false; const queue = [], requests = new Set();
   const recover = () => {
@@ -157,7 +165,15 @@ function createRendererServer({ secret, run = isolatedWorker, spoolRoot = proces
     if (!['application/json', PDF_STREAM_TYPE].includes(contentType)) { send(415, { error: 'KP_RENDER_JSON_REQUIRED' }); return; }
     const controller = new AbortController(); let spool;
     const contractProgress = request.headers['x-pero-renderer-progress'] === 'contract';
-    let lastProgress = Number.NEGATIVE_INFINITY;
+    const trace = contractProgress ? renderAttempt(request.headers) : null;
+    let kind = null, lastProgress = Number.NEGATIVE_INFINITY;
+    const reportResult = (status, code) => {
+      try {
+        if (trace) report({ event: 'KP_RENDERER_CONTRACT_RESULT', ...trace, kind, status, code });
+      } catch {
+        // Отчёт не влияет на HTTP-ответ и завершение запроса.
+      }
+    };
     const reportProgress = () => {
       const now = performance.now();
       if (contractProgress && now - lastProgress >= 1000 && !response.destroyed && !response.headersSent) {
@@ -191,17 +207,20 @@ function createRendererServer({ secret, run = isolatedWorker, spoolRoot = proces
             if (chunk.length) reportProgress();
           }
           const input = validateRenderInput(JSON.parse(Buffer.concat(chunks).toString('utf8'))); chunks.length = 0;
+          kind = input.kind;
           spool = await createSpool(spoolRoot);
           const supervised = contractProgress && ['bundle', 'rasterize', 'docx'].includes(input.kind);
           const result = await run(input, { signal: controller.signal, spoolRoot: spool.root, browserSpoolDirectory: spool.directory,
             onUnconfirmedStop: recover, ...(supervised ? { idleMs: contractIdleMs, onProgress: reportProgress } : {}) });
           controller.signal.throwIfAborted(); send(200, result);
+          reportResult(200, 'KP_RENDER_OK');
         }
       }, controller.signal);
     } catch (error) {
       const code = /^KP_RENDER_[A-Z_]+$/.test(error?.message) ? error.message : controller.signal.aborted ? 'KP_RENDER_ABORTED' : 'KP_RENDER_INPUT_INVALID';
       const status = code === 'KP_RENDER_BUSY' ? 429 : code === 'KP_RENDER_TIMEOUT' || code === 'KP_RENDER_STALLED' ? 504
         : code === 'KP_RENDER_STOP_UNCONFIRMED' ? 503 : 400;
+      reportResult(status, code);
       send(status, { error: code });
     } finally {
       request.removeListener('aborted', abort); response.removeListener('close', close);

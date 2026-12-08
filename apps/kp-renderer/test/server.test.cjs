@@ -28,6 +28,28 @@ test('internal HTTP refuses missing/wrong secrets and malformed inputs before ru
   });
 });
 
+test('результат внутреннего запроса сопоставляется с попыткой без тела и ключа', async () => {
+  const jobId = '550e8400-e29b-41d4-a716-446655440000', events = [];
+  const headers = { 'x-pero-renderer-key': secret, 'content-type': 'application/json', 'x-pero-renderer-progress': 'contract',
+    'x-pero-render-job': jobId, 'x-pero-render-attempt': '4' };
+  let fail = false;
+  await withServer(async () => {
+    if (fail) throw Error('KP_RENDER_WORKER_FAILED');
+    return { kind: 'docx' };
+  }, async base => {
+    const render = (fields = headers) => fetch(base + '/v1/render', { method: 'POST', headers: fields, body: JSON.stringify({ ...input(), kind: 'bundle' }) });
+    assert.equal((await render()).status, 200);
+    fail = true;
+    assert.equal((await render()).status, 400);
+    assert.equal((await render({ ...headers, 'x-pero-render-job': 'private raw data' })).status, 400);
+  }, { report: entry => events.push(entry) });
+  const common = { event: 'KP_RENDERER_CONTRACT_RESULT', jobId, attempt: 4, kind: 'bundle' };
+  assert.deepEqual(events, [
+    { ...common, status: 200, code: 'KP_RENDER_OK' },
+    { ...common, status: 400, code: 'KP_RENDER_WORKER_FAILED' },
+  ]);
+});
+
 test('зависший контрактный процесс освобождает очередь после остановки', async () => {
   let child, calls = 0;
   await withServer((value, options) => {
