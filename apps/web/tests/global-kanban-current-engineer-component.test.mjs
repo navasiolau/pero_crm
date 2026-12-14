@@ -150,3 +150,33 @@ for (const board of ["global", "project"]) {
     });
   });
 }
+
+for (const board of ["global","project"]) {
+  for (const cancel of [true,false]) test(board + ": один экземпляр и возврат обеих осей, отмена " + cancel, async () => {
+    await withBoard(board, { roles: ["ADMIN"] }, async page => {
+      await page.setViewportSize({ width: 940, height: 640 });
+      await page.addStyleTag({ content: "body{padding:500px 0 1200px}" });
+      const region = page.locator('[data-slot="kanban-scroll"]');
+      const coords = () => region.evaluate(el => [el.scrollLeft, window.scrollY]);
+      await region.evaluate(el => { el.scrollLeft = 340; window.scrollTo(0, 360); });
+      const before = await coords();
+      const box = await page.getByRole("button", {name:/^Перетащить /}).boundingBox();
+      await page.mouse.move(box.x+12,box.y+12); await page.mouse.down();
+      await page.mouse.move(box.x+65,box.y+12,{steps:5});
+      const placeholder = page.locator("[data-kanban-drag-placeholder]");
+      await placeholder.waitFor({state:"attached"});
+      assert.deepEqual(await placeholder.evaluate(el => [getComputedStyle(el).visibility, getComputedStyle(el).transform]), ["hidden","none"]);
+      await region.evaluate(el=>{el.scrollLeft=510; window.scrollTo(0,435);});
+      await page.mouse.move(160,220,{steps:8});
+      assert.notDeepEqual(await coords(),before);
+      assert.equal(await page.getByText("Контрольное изделие",{exact:true}).filter({visible:true}).count(),1);
+      if (cancel) await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await placeholder.waitFor({state:"detached"});
+      await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+      assert.deepEqual(await coords(),before);
+      assert.equal(await page.evaluate(()=>window.__writes.length),cancel ? 0 : 1);
+      assert.deepEqual(await page.evaluate(()=>window.__nav),[]);
+    });
+  });
+}

@@ -6,7 +6,6 @@ import { useEffect, useState, useTransition } from "react";
 import { productDetailHref, projectProductsHref } from "@/lib/product-return-navigation";
 import { useRouter } from "next/navigation";
 import {
-  DndContext,
   DragOverlay,
   PointerSensor,
   useDraggable,
@@ -16,7 +15,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
+import { KanbanDndContext } from "@/components/kanban-dnd-context";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import type { ProductStatus, ProjectStage, Role } from "@prisma/client";
@@ -68,15 +67,16 @@ function DraggableProduct({
   canDrag: boolean;
   onOpen: (product: ProductCard) => void;
 }) {
-  const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, isDragging } =
+  const { attributes, listeners, setActivatorNodeRef, setNodeRef, isDragging } =
     useDraggable({ id: product.id, disabled: !canDrag });
 
   return (
     <div
       ref={setNodeRef}
       data-kanban-card-id={product.id}
-      style={{ transform: CSS.Translate.toString(transform) }}
-      className={cn("relative", isDragging && "opacity-40")}
+      data-kanban-drag-placeholder={isDragging || undefined}
+      style={isDragging ? { visibility: "hidden" } : undefined}
+      className="relative"
       onClick={() => onOpen(product)}
     >
       {canDrag && <DragHandle ref={setActivatorNodeRef} {...attributes} {...listeners} label={product.title} />}
@@ -266,7 +266,7 @@ export function ProductsTab({
 
       <p className="text-sm text-muted-foreground">{products.length} {products.length % 100 >= 11 && products.length % 100 <= 14 ? "позиций" : products.length % 10 === 1 ? "позиция" : [2, 3, 4].includes(products.length % 10) ? "позиции" : "позиций"} · {products.reduce((sum, product) => sum + product.quantity, 0)} шт.</p>
 
-      <DndContext
+      <KanbanDndContext
         sensors={sensors}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
@@ -297,7 +297,7 @@ export function ProductsTab({
             />
           ))}
         </KanbanScrollArea>
-        <DragOverlay>
+        <DragOverlay dropAnimation={null}>
           {activeProduct ? (
             <ProductKanbanCard
               product={activeProduct}
@@ -307,7 +307,7 @@ export function ProductsTab({
             />
           ) : null}
         </DragOverlay>
-      </DndContext>
+      </KanbanDndContext>
 
       <CreateProductDialog
         open={createOpen}

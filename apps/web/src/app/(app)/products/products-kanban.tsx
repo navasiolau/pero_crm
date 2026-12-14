@@ -5,7 +5,6 @@ import { KanbanScrollArea } from "@/components/kanban-scroll-area";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  DndContext,
   DragOverlay,
   PointerSensor,
   useDraggable,
@@ -15,7 +14,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
+import { KanbanDndContext } from "@/components/kanban-dnd-context";
 import { toast } from "sonner";
 import type { ProductStatus, Role } from "@prisma/client";
 
@@ -49,15 +48,16 @@ const DraggableProduct = memo(function DraggableProduct({
   canDrag: boolean;
   onOpen: (product: ProductRow) => void;
 }) {
-  const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, isDragging } =
+  const { attributes, listeners, setActivatorNodeRef, setNodeRef, isDragging } =
     useDraggable({ id: product.id, disabled: !canDrag });
 
   return (
     <div
       ref={setNodeRef}
       data-kanban-card-id={product.id}
-      style={{ transform: CSS.Translate.toString(transform) }}
-      className={cn("relative", isDragging && "opacity-40")}
+      data-kanban-drag-placeholder={isDragging || undefined}
+      style={isDragging ? { visibility: "hidden" } : undefined}
+      className="relative"
       onClick={() => onOpen(product)}
     >
       {canDrag && <DragHandle ref={setActivatorNodeRef} {...attributes} {...listeners} label={product.title} />}
@@ -222,10 +222,7 @@ export function ProductsKanban({
     toast.success(result.financeState === "PENDING_FX"
       ? `Статус сохранён: ${productStatusLabels[toStatus]}. Расчёт ожидает курса.`
       : `Статус: ${productStatusLabels[toStatus]}`);
-    if (actorRoles.length === 1 && actorRoles[0] === "ENGINEER" && toStatus === "PRODUCTION")
-      router.push("/products");
-    else
-      router.refresh();
+    router.refresh();
   }
 
   const activeProduct = products.find((product) => product.id === activeId);
@@ -233,7 +230,7 @@ export function ProductsKanban({
   const ready = searchReady && rowsReady;
 
   return (
-    <DndContext
+    <KanbanDndContext
       sensors={sensors}
       onDragStart={onDragStart}
       onDragEnd={(event) => {
@@ -261,7 +258,7 @@ export function ProductsKanban({
           />
         ))}
       </KanbanScrollArea>
-      <DragOverlay>
+      <DragOverlay dropAnimation={null}>
         {activeProduct ? (
           <ProductKanbanCard
             product={activeProduct}
@@ -272,6 +269,6 @@ export function ProductsKanban({
           />
         ) : null}
       </DragOverlay>
-    </DndContext>
+    </KanbanDndContext>
   );
 }

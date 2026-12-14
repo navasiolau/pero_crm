@@ -4,7 +4,6 @@ import { PageHeader } from "@/components/page-header";
 import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
-  DndContext,
   DragOverlay,
   PointerSensor,
   useDraggable,
@@ -14,7 +13,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
+import { KanbanDndContext } from "@/components/kanban-dnd-context";
 import {
   Check,
   LayoutGrid,
@@ -193,15 +192,15 @@ export function MyTasksView({
   }
 
   function DraggableTask({ task }: { task: TaskDetails }) {
-    const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, isDragging } =
+    const { attributes, listeners, setActivatorNodeRef, setNodeRef, isDragging } =
       useDraggable({ id: task.id, disabled: task.status === "DONE" });
     return (
       <div
         ref={setNodeRef}
-        style={{ transform: CSS.Translate.toString(transform) }}
+        data-kanban-drag-placeholder={isDragging || undefined}
+        style={isDragging ? { visibility: "hidden" } : undefined}
         className={cn(
           "relative select-none",
-          isDragging && "opacity-40",
           task.status === "DONE" && "cursor-default",
         )}
       >
@@ -332,7 +331,7 @@ export function MyTasksView({
           ) : null}
         </>
       ) : (
-        <DndContext
+        <KanbanDndContext
           sensors={sensors}
           onDragStart={onDragStart}
           onDragEnd={onDragEnd}
@@ -347,14 +346,14 @@ export function MyTasksView({
               />
             ))}
           </div>
-          <DragOverlay>
+          <DragOverlay dropAnimation={null}>
             {dragTask ? (
               <div className="w-80 rotate-2 shadow-lg">
                 {renderTask(dragTask, dragTask.status === "DONE")}
               </div>
             ) : null}
           </DragOverlay>
-        </DndContext>
+        </KanbanDndContext>
       )}
 
     </div>
