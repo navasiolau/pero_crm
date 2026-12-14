@@ -6,6 +6,7 @@ import type { DomainActor } from "@/server/projects/core";
 import { automationJournalContext, productJournalContext } from "@/server/projects/journal";
 
 const SERVICE_STAGES = ["REFUSED"];
+// Архивный ESTIMATE в истории отказа остаётся этапом до договора.
 const ORDINARY_STAGES = ["LEAD", "ESTIMATE", "CONTRACT", "IN_WORK", "DONE"];
 
 /** Вызывается после lockProjectRow: отказ не теряет подтверждённый этап. */

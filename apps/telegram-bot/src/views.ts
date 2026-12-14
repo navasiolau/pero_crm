@@ -17,7 +17,6 @@ export const ROLE_LABELS: Record<string, string> = {
 
 export const STAGE_LABELS: Record<string, string> = {
   LEAD: "Лид",
-  ESTIMATE: "Просчёт",
   CONTRACT: "Договор",
   IN_WORK: "В работе",
   DONE: "Завершён",
@@ -27,7 +26,6 @@ export const STAGE_LABELS: Record<string, string> = {
 // Порядок кнопок смены этапа: основные + служебные (§6)
 export const STAGE_ORDER = [
   "LEAD",
-  "ESTIMATE",
   "CONTRACT",
   "IN_WORK",
   "DONE",

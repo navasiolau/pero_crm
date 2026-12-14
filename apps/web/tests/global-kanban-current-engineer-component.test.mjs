@@ -103,11 +103,11 @@ for (const board of ["global", "project"]) {
         assert.equal(await page.getByRole("button", { name: /^Перетащить / }).count(), 0);
       }
       for(const roles of [['MANAGER'],['MANAGER','ENGINEER'],['ENGINEER'],['WORKER'],['MOUNTER'],['PROCUREMENT'],['ACCOUNTANT']]){
-        const options={roles,status:'DRAFT',projectStage:'ESTIMATE'};
+        const options={roles,status:'DRAFT',projectStage:'LEAD'};
         await page.evaluate(value=>{window.__setOptions(value);return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));},options);await page.waitForFunction(value=>JSON.stringify(window.__applied)===JSON.stringify(value),options);
         assert.equal(await page.getByText('Черновики',{exact:true}).count(),0);assert.equal(await page.getByText('Контрольное изделие',{exact:true}).count(),0);
       }
-      for(const projectStage of ['ESTIMATE','CONTRACT']){
+      for(const projectStage of ['LEAD','CONTRACT']){
         const options={roles:['ADMIN'],status:'DRAFT',projectStage};
         await page.evaluate(value=>{window.__setOptions(value);return new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));},options);await page.waitForFunction(value=>JSON.stringify(window.__applied)===JSON.stringify(value),options);
         const columns=page.locator('[data-slot="kanban-column"]');

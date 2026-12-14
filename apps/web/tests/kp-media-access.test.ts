@@ -18,7 +18,7 @@ test("media ACL uses current live management roles, including manager-engineer u
 });
 test("media writes require live Lead and matching revision; unlinked historical media remains readable", () => {
   const manager = user(["MANAGER"]);
-  for (const stage of ["ESTIMATE", "CONTRACT", "IN_WORK", "DONE", "PAUSED", "REFUSED"])
+  for (const stage of ["CONTRACT", "IN_WORK", "DONE", "PAUSED", "REFUSED"])
     assert.throws(() => assertProposalMediaAccess(manager, { ...owner, stage }, true, 3), /Лид/);
   assert.doesNotThrow(() => assertProposalMediaAccess(manager, { ...owner, stage: "IN_WORK" }, false));
   assert.throws(() => assertProposalMediaAccess(manager, owner, true, 2), /изменилось/);

@@ -12,7 +12,7 @@ test('only manager union may upload own project cover; engineer is readonly',asy
  assert.equal((await authorizeProjectCoverUpload(tx,{id:'me',roles:['MANAGER','ENGINEER']},input)).ok,true);
 });
 test('project cover engineering permission follows current stage in preflight and persistence',async()=>{
- for(const stage of ['LEAD','ESTIMATE','CONTRACT','IN_WORK','DONE','REFUSED'] as const){
+ for(const stage of ['LEAD','CONTRACT','IN_WORK','DONE','REFUSED'] as const){
   const f=fixture(),engineer={id:'e',roles:['ENGINEER'] as ['ENGINEER']};Object.assign(f.project,{stage});
   const allowed=['IN_WORK','DONE','REFUSED'].includes(stage);
   assert.equal((await authorizeProjectCoverUpload(f.tx,engineer,input)).ok,allowed);

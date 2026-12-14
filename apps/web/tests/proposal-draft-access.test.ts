@@ -86,7 +86,7 @@ test("safe UI grant exposes linked drafts while pre-contract transition lock rem
   assert.equal(visibleProductStatuses(manager.roles, true).some(status => status.id === "DRAFT"), true);
   assert.equal(visibleProductStatuses(["ENGINEER"], true).some(status => status.id === "DRAFT"), false);
   const product = { status: "DRAFT" as const, engineerId: null, canAccessDraft: true };
-  for (const projectStage of ["LEAD", "ESTIMATE"] as const)
+  for (const projectStage of ["LEAD"] as const)
     assert.deepEqual(currentProductStatusTargets(manager.roles, { ...product, projectStage }), []);
   assert.ok(currentProductStatusTargets(manager.roles, { ...product, projectStage: "CONTRACT" }).includes("PREPARATION"));
   assert.deepEqual(currentProductStatusTargets(manager.roles, { ...product, canAccessDraft: false, projectStage: "CONTRACT" }), []);

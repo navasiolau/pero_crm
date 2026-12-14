@@ -290,10 +290,10 @@ export function createContractWorkflow(ports: ContractWorkflowPorts) {
         renderSnapshot: json({ template: extra.templateSnapshot, profile: extra.profile, releases, pageCounts: output.pageCounts }),
         templateVersion: extra.templateVersion, docxArtifactId: docx.id, actorId: actor.id });
       const eventIds: string[] = [];
-      for (const source of payload.frozenSources) if (source.projectStage === "LEAD" || source.projectStage === "ESTIMATE") eventIds.push(...await ports.lifecycle.advanceToContract(tx, actor, source, randomUUID(), operationRootId));
+      for (const source of payload.frozenSources) if (source.projectStage === "LEAD") eventIds.push(...await ports.lifecycle.advanceToContract(tx, actor, source, randomUUID(), operationRootId));
       const result = json({ artifactId: docx.id, versionId, contractId: extra.contractId, fileName: docx.fileName, mimeType: docx.mimeType, releases, pageCounts: output.pageCounts });
       await tx.completeJob(claim, result);
-      const independent = payload.frozenSources.every(source => source.mode === "retained" && source.projectStage !== "ESTIMATE");
+      const independent = payload.frozenSources.every(source => source.mode === "retained");
       const reversal = independent
         ? issuedContractDocxReversal.command({ contractId: extra.contractId, versionId, artifactId: docx.id,
           revision: extra.contractRevision, expectedDeletedAt: null, hide: true })

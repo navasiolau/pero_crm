@@ -138,7 +138,7 @@ export async function verifyProposalCompositionNative(tx: Prisma.TransactionClie
   const afterRollback = await core.createProposalInTransaction(tx, actor, { operationId: randomUUID(), state: { items: [] } }, hooks);
   assert.equal(afterRollback.result.number, String(Number(maxBeforeFailure) + 1));
   assert.equal((await tx.client.findUniqueOrThrow({ where: { id: temporary.id } })).name, "Временный");
-  await tx.project.update({ where: { id: restored.result.projectId }, data: { stage: "ESTIMATE" } });
+  await tx.project.update({ where: { id: restored.result.projectId }, data: { stage: "CONTRACT" } });
   const beforeLocked = await nativeSnapshot(tx);
   await assert.rejects(core.saveProposalInTransaction(tx, actor, { ...unchangedInput, operationId: randomUUID() }, hooks), /только в проекте/);
   assert.deepEqual(await nativeSnapshot(tx), beforeLocked);

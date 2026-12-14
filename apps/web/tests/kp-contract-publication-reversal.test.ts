@@ -72,7 +72,7 @@ test("first combined publication reverts both project stages and promotion, keep
       prior: { stage: "LEAD", acceptedVersionId: null, acceptedAt: null },
       issued: { stage: "CONTRACT", acceptedVersionId: "generated", acceptedAt } },
     { proposalId: "c2", projectId: "p2", promoted: [],
-      prior: { stage: "ESTIMATE", acceptedVersionId: "existing", acceptedAt },
+      prior: { stage: "LEAD", acceptedVersionId: null, acceptedAt: null },
       issued: { stage: "CONTRACT", acceptedVersionId: "existing", acceptedAt } }],
     scope: [{ proposalId: "c1", projectId: "p1", clientId: "client", fingerprint: await proposalEditFingerprint(tx, "c1", "p1", "client") },
       { proposalId: "c2", projectId: "p2", clientId: "client", fingerprint: await proposalEditFingerprint(tx, "c2", "p2", "client") }],
@@ -85,9 +85,9 @@ test("first combined publication reverts both project stages and promotion, keep
   assert.equal(assets.docx.deletedAt, null);
   projects.p2.workCount--;
   const reversed = await handler.apply(context(tx));
-  assert.deepEqual([projects.p1.stage, projects.p2.stage, products.item.status], ["LEAD", "ESTIMATE", "DRAFT"]);
+  assert.deepEqual([projects.p1.stage, projects.p2.stage, products.item.status], ["LEAD", "LEAD", "DRAFT"]);
   assert.equal(proposals.c1.acceptedVersionId, null);
-  assert.equal(proposals.c2.acceptedVersionId, "existing");
+  assert.equal(proposals.c2.acceptedVersionId, null);
   assert.ok(assets.docx.deletedAt && assets.pdf.deletedAt);
   assert.deepEqual([assets.docx.key, assets.pdf.key], ["docx-bytes", "pdf-bytes"]);
   await contractPublicationReversal.read(reversed.reversal.data)!.apply(context(tx));

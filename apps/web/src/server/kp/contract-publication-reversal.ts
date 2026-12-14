@@ -5,7 +5,7 @@ import { proposalEditFingerprints } from "./edit-checkpoint";
 import type { ContractFrozenSource } from "./contract-ports";
 
 const acceptedState = z.object({
-  stage: z.enum(["LEAD", "ESTIMATE", "CONTRACT"]),
+  stage: z.enum(["LEAD", "CONTRACT"]),
   acceptedVersionId: z.string().nullable(),
   acceptedAt: z.iso.datetime().nullable(),
 });
@@ -29,8 +29,8 @@ export type PublicationIdentity = Pick<Publication, "contractId" | "versionId" |
 const refusal = "После выпуска договора изменились этапы, изделия, документы или связанные данные";
 
 export async function captureReleaseStages(tx: Prisma.TransactionClient, sources: readonly ContractFrozenSource[]): Promise<ReleaseStageBefore[]> {
-  const pending = sources.filter((source): source is ContractFrozenSource & { projectStage: "LEAD" | "ESTIMATE" } =>
-    source.projectStage === "LEAD" || source.projectStage === "ESTIMATE");
+  const pending = sources.filter((source): source is ContractFrozenSource & { projectStage: "LEAD" } =>
+    source.projectStage === "LEAD");
   if (!pending.length) return [];
   const projectIds = pending.map(source => source.projectId);
   await tx.$queryRaw(Prisma.sql`SELECT id FROM "Product" WHERE "projectId" IN (${Prisma.join(projectIds)})
