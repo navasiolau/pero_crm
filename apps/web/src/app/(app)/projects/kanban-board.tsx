@@ -7,7 +7,6 @@ import { useRouter } from "next/navigation";
 import { useListParams } from "@/lib/list-params";
 import { projectDetailHref } from "@/lib/project-return-navigation";
 import {
-  DndContext,
   DragOverlay,
   PointerSensor,
   useDraggable,
@@ -17,7 +16,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
+import { KanbanDndContext } from "@/components/kanban-dnd-context";
 import { toast } from "sonner";
 import type { ProjectStage, Role } from "@prisma/client";
 
@@ -49,15 +48,16 @@ const DraggableCard = memo(function DraggableCard({
   canManage: boolean;
   onOpen: (id: string) => void;
 }) {
-  const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, isDragging } =
+  const { attributes, listeners, setActivatorNodeRef, setNodeRef, isDragging } =
     useDraggable({ id: project.id, disabled: !canManage });
 
   return (
     <div
       ref={setNodeRef}
       data-kanban-card-id={project.id}
-      style={{ transform: CSS.Translate.toString(transform) }}
-      className={cn("relative", isDragging && "opacity-40")}
+      data-kanban-drag-placeholder={isDragging || undefined}
+      style={isDragging ? { visibility: "hidden" } : undefined}
+      className="relative"
       onClick={() => onOpen(project.id)}
     >
       {canManage && <DragHandle ref={setActivatorNodeRef} {...attributes} {...listeners} label={project.title} />}
@@ -225,7 +225,7 @@ export function KanbanBoard({
 
   return (
     <>
-      <DndContext
+      <KanbanDndContext
         sensors={sensors}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
@@ -250,12 +250,12 @@ export function KanbanBoard({
             />
           ))}
         </KanbanScrollArea>
-        <DragOverlay>
+        <DragOverlay dropAnimation={null}>
           {activeProject ? (
             <ProjectCardView project={activeProject} showAmount={showAmount} dragging />
           ) : null}
         </DragOverlay>
-      </DndContext>
+      </KanbanDndContext>
 
       <StageFormDialog
         request={formRequest} errors={errors}

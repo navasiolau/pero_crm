@@ -44,7 +44,9 @@ for (const role of ["worker", "mounter"] as const) {
     await page.mouse.move(handleBox!.x + handleBox!.width / 2, handleBox!.y + handleBox!.height / 2);
     await page.mouse.down();
     await page.mouse.move(handleBox!.x - 25, handleBox!.y + 40, { steps: 5 });
-    await expect(page.locator(".opacity-40").filter({ hasText: owned.title })).toBeVisible();
+    const placeholder = page.locator("[data-kanban-drag-placeholder]").filter({ hasText: owned.title });
+    await expect(placeholder).toHaveCount(1);
+    await expect(placeholder).toBeHidden();
     await page.mouse.up();
     expect((await fixtureTaskState(role)).task.status).toBe("NEW");
     await card.getByRole("button", { name: "Фото", exact: true }).click();

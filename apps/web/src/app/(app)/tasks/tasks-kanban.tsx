@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  DndContext,
   DragOverlay,
   PointerSensor,
   useDraggable,
@@ -13,7 +12,7 @@ import {
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
+import { KanbanDndContext } from "@/components/kanban-dnd-context";
 import { toast } from "sonner";
 import type { TaskStatus } from "@prisma/client";
 
@@ -79,14 +78,15 @@ function DraggableTask({
   canDrag: boolean;
   onOpen: (task: TaskDetails) => void;
 }) {
-  const { attributes, listeners, setActivatorNodeRef, setNodeRef, transform, isDragging } =
+  const { attributes, listeners, setActivatorNodeRef, setNodeRef, isDragging } =
     useDraggable({ id: task.id, disabled: !canDrag });
 
   return (
     <div
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform) }}
-      className={cn("relative", isDragging && "opacity-40")}
+      data-kanban-drag-placeholder={isDragging || undefined}
+      style={isDragging ? { visibility: "hidden" } : undefined}
+      className="relative"
       onClick={() => onOpen(task)}
     >
       {canDrag && <DragHandle ref={setActivatorNodeRef} {...attributes} {...listeners} label={task.title} />}
@@ -166,7 +166,7 @@ export function TasksKanban({
   const activeTask = tasks.find((task) => task.id === activeId);
 
   return (
-    <DndContext
+    <KanbanDndContext
       sensors={sensors}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
@@ -183,10 +183,10 @@ export function TasksKanban({
           />
         ))}
       </div>
-      <DragOverlay>
+      <DragOverlay dropAnimation={null}>
         {activeTask ? <TaskCardView task={activeTask} dragging /> : null}
       </DragOverlay>
-    </DndContext>
+    </KanbanDndContext>
   );
 }
 
