@@ -1,4 +1,7 @@
 "use client";
+import { ImageOff } from "lucide-react";
+import { ProductHeroImage } from "@/components/product-hero-image";
+import { getProductSketchPreviewSource } from "@/lib/product-hero";
 import { CardNumber } from "@/components/card-number";
 
 import Link from "next/link";
@@ -14,6 +17,17 @@ import { productStatusLabels, productStatusStyles } from "@/lib/product-statuses
 import { cn } from "@/lib/utils";
 
 import type { ProductRow } from "./products-view";
+
+function ProductThumbnail({ row, href }: { row: ProductRow; href: string }) {
+  const sketch = row.sketchFile;
+  return <Link href={href} aria-label={`Открыть изделие ${row.number}`}
+    onClick={event => event.stopPropagation()}
+    className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/50 ring-1 ring-border/60">
+    {sketch && getProductSketchPreviewSource(sketch)
+      ? <ProductHeroImage sketch={sketch} alt={row.title} className="h-full w-full object-contain p-0" errorDisplay="icon" />
+      : <ImageOff className="size-4 text-muted-foreground" aria-label="Нет эскиза" />}
+  </Link>;
+}
 
 // Табличный вид изделий (§15): сортировка/пагинация — серверные
 // (события → URL), поиск — в фильтр-баре над таблицей.
@@ -42,17 +56,10 @@ export function ProductsTable({
       cell: (row) => <span className="font-medium">{row.number}</span>,
     },
     {
-      id: "title",
-      header: "Название",
-      sortable: true,
-      cell: (row) => (
-        <span className="flex flex-col">
-          <span>{row.title}</span>
-          {row.kind ? (
-            <span className="text-xs text-muted-foreground">{row.kind}</span>
-          ) : null}
-        </span>
-      ),
+      id: "image",
+      header: "Изображение",
+      className: "w-20 py-1.5",
+      cell: row => <ProductThumbnail row={row} href={productHref(row.id)} />,
     },
     {
       id: "project",
@@ -64,8 +71,34 @@ export function ProductsTable({
           className="underline-offset-2 hover:underline"
           onClick={(event) => event.stopPropagation()}
         >
-          {row.projectNumber} · {row.projectTitle}
+          {row.projectNumber}
         </Link>
+      ),
+    },
+    {
+      id: "status",
+      header: "Статус",
+      sortable: true,
+      cell: (row) => (
+        <Badge
+          variant="outline"
+          className={cn("border-transparent", productStatusStyles[row.status].badge)}
+        >
+          {productStatusLabels[row.status]}
+        </Badge>
+      ),
+    },
+    {
+      id: "title",
+      header: "Название",
+      sortable: true,
+      cell: (row) => (
+        <span className="flex flex-col">
+          <span>{row.title}</span>
+          {row.kind ? (
+            <span className="text-xs text-muted-foreground">{row.kind}</span>
+          ) : null}
+        </span>
       ),
     },
     {
@@ -81,19 +114,6 @@ export function ProductsTable({
       sortValue: (row) => row.engineerName ?? "",
       cell: (row) => (
         <span className="text-muted-foreground">{row.engineerName ?? "—"}</span>
-      ),
-    },
-    {
-      id: "status",
-      header: "Статус",
-      sortable: true,
-      cell: (row) => (
-        <Badge
-          variant="outline"
-          className={cn("border-transparent", productStatusStyles[row.status].badge)}
-        >
-          {productStatusLabels[row.status]}
-        </Badge>
       ),
     },
     { id: "quantity", header: "Количество", sortable: true, cell: (row) => `${row.quantity} шт.` },
@@ -119,14 +139,24 @@ export function ProductsTable({
       rows={products}
       renderMobileCard={(row) => (
         <div className="flex flex-col items-start gap-3 text-sm">
-          <Link href={productHref(row.id)} className="min-h-12 w-full min-w-0 font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline">
-            <span className="block text-xs text-muted-foreground">Изделие <CardNumber>{row.number}</CardNumber></span>
-            {row.title}
-          </Link>
-          {row.kind && <span className="text-xs text-muted-foreground">{row.kind}</span>}
-          <Badge variant="outline" className={cn("border-transparent", productStatusStyles[row.status].badge)}>{productStatusLabels[row.status]}</Badge>
-          <dl className="flex w-full flex-col gap-2">
-            <div><dt className="text-xs text-muted-foreground">Проект</dt><dd><Link className="block min-h-11 underline-offset-2 hover:underline" href={`/projects/${row.projectId}`}>{row.projectNumber} · {row.projectTitle}</Link></dd></div>
+          <div className="flex w-full min-w-0 items-center gap-3">
+            <ProductThumbnail row={row} href={productHref(row.id)} />
+            <div className="min-w-0 flex-1">
+              <Link href={productHref(row.id)} className="block break-words font-medium underline-offset-2 hover:underline">
+                <span className="block text-xs text-muted-foreground">Изделие <CardNumber>{row.number}</CardNumber></span>
+                {row.title}
+              </Link>
+              {row.kind && <span className="text-xs text-muted-foreground">{row.kind}</span>}
+            </div>
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <Link className="inline-flex min-h-11 items-center gap-1 underline-offset-2 hover:underline"
+              onClick={event => event.stopPropagation()} href={`/projects/${row.projectId}`}>
+              <span className="text-muted-foreground">Проект</span> {row.projectNumber}
+            </Link>
+            <Badge variant="outline" className={cn("border-transparent", productStatusStyles[row.status].badge)}>{productStatusLabels[row.status]}</Badge>
+          </div>
+          <dl className="grid w-full grid-cols-2 gap-2 [&_dd]:break-words">
             <div><dt className="text-xs text-muted-foreground">Клиент</dt><dd>{row.clientName}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Инженер</dt><dd>{row.engineerName ?? "—"}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Количество</dt><dd>{row.quantity} шт.</dd></div>
