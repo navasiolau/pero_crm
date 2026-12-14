@@ -56,7 +56,7 @@ test('general payment context is accepted and forward migration preserves nullab
 // Источник: project-expense-ledger.test.ts
 const d = (value: string) => new Prisma.Decimal(value);
 const issue = { id: "same", type: "EXPENSE", quantity: d("3"), unitPrice: d("20"), totalByn: d("60"), createdAt: new Date("2026-10-08T00:00:00Z"), createdById: "u", comment: null,
-  material: { id: "m", name: "Петля", measurementUnit: { name: "шт" } }, product: { id: "p", number: "204.1" }, warehouseValuation: { unitCost: d("20.000000001"), sourceMovementId: null } } satisfies ProjectStockExpenseRecord;
+  material: { id: "m", name: "Петля", measurementUnit: { name: "шт" } }, product: { id: "p", number: "204.1", deletedAt: null }, warehouseValuation: { unitCost: d("20.000000001"), sourceMovementId: null } } satisfies ProjectStockExpenseRecord;
 test("article IDs distinguish equal labels and warehouse group; unknown history stays unknown", () => {
   const payments = ["a", "b"].map((id) => ({ direction: "EXPENSE" as const, bynAmount: d("10.01"), expenseArticle: { id, name: "Материалы (склад)" } }));
   const result = summarizeProjectExpenses({ payments, stockMovements: [issue] });

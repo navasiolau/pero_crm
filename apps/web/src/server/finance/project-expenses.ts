@@ -9,7 +9,7 @@ import type { ProjectExpenseRow } from "./contracts";
 const stockExpenseSelect = {
   id: true, type: true, quantity: true, unitPrice: true, totalByn: true, createdAt: true, createdById: true, comment: true,
   material: { select: { id: true, name: true, measurementUnit: { select: { name: true } } } },
-  product: { select: { id: true, number: true } },
+  product: { select: { id: true, number: true, deletedAt: true } },
   warehouseValuation: { select: { unitCost: true, sourceMovementId: true } },
 } satisfies Prisma.StockMovementSelect;
 export type ProjectStockExpenseRecord = Prisma.StockMovementGetPayload<{ select: typeof stockExpenseSelect }>;
@@ -32,7 +32,7 @@ export function projectExpenseRows(payments: readonly PaymentRecord[], movements
       comment: row.comment, createdByName: row.createdById ? people.get(row.createdById) ?? null : null, payment: null,
       stock: { materialId: row.material.id, materialName: row.material.name, unit: row.material.measurementUnit.name,
         quantity: row.quantity.toString(), unitPrice: (row.warehouseValuation?.unitCost ?? row.unitPrice)?.toString() ?? null,
-        product: row.product ? { id: row.product.id, number: row.product.number } : null,
+        product: row.product ? { id: row.product.id, number: row.product.number, ...(row.product.deletedAt ? { archived: true } : {}) } : null,
         sourceMovementId: row.warehouseValuation?.sourceMovementId ?? null } });
   }
   return rows.sort((a,b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
