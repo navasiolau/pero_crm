@@ -1,3 +1,4 @@
+import { checkAgentTerminology } from "../src/server/kp/api-terminology";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -138,4 +139,29 @@ test("HTTP job/artifact/operation readers derive contract grants from persisted 
     }
     assert.equal((await handler(request(`operations/${randomUUID()}`), ["operations", randomUUID()], "bearer")).status, 403, "read scope cannot recover generate result");
   }
+});
+
+test("API КП сообщает позицию и поле, не требует корпус и сохраняет старые тексты", async () => {
+  const original = { id:"one", title:"Каркас", specifications:[{id:"s",label:"Примечания",value:"цвет каркаса"}] };
+  const before = { items:[original] };
+  const handler = createKpApiHandler({
+    enabled: () => true, authorize: async () => context,
+    service: { execute: async (_action, ctx, input) => {
+      checkAgentTerminology(ctx.binding,input.state,input.proposalId ? before : undefined);
+      return {ok:true};
+    } },
+  });
+  const save = (items: unknown[], update=false) => handler(request(update?"documents/doc":"documents", update?"PUT":"POST",
+    {operationId:randomUUID(),state:{items},...(update?{expectedRevision:1}:{})}),update?["documents","doc"]:["documents"],"bearer");
+  for (const items of [[],[{}],[{specifications:[]}],[{name:"Корпус",note:"корпусная мебель"}]]) assert.equal((await save(items)).status,200);
+  assert.equal((await save([{}, {...original,price:200}],true)).status,200);
+  for (const changed of [{note:"Каркас"}, {products:[{title:"каркас"}]}, {specifications:[{label:"КАРКАС"}]},
+    {specifications:[{id:"s",value:"Текст каркаса"}]}]) {
+    const response = await save([{}, {...original,...changed}], true);
+    assert.equal(response.status,400);
+    const { error } = await response.json();
+    assert.equal(error.code,"KP_INVALID_TERMINOLOGY");
+    assert.match(error.message,/Позиция 2.*items\[1\].*Корпус/);
+  }
+  assert.doesNotThrow(()=>checkAgentTerminology({source:"web",id:"u"},before));
 });

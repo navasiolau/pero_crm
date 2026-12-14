@@ -1,3 +1,4 @@
+import { terminologyError } from './terminology.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 
@@ -143,6 +144,16 @@ export class KpApiClient {
   async save({ id, state, expectedRevision, operationId: requestId, clientId, fx, expectedNumber, basedOn }) {
     if (!state || typeof state !== 'object' || Array.isArray(state) || !Array.isArray(state.items)) fail('KP_STATE_INVALID', 'Нужно полное состояние КП с массивом items. Для правки сначала прочитайте текущий документ.');
     if (id && basedOn) fail('KP_TEMPLATE_INVALID', 'Шаблон применяется только к новому КП.');
+    const issue = terminologyError(state);
+    if (issue) {
+      // Для старого полного состояния сверяем поля с той же редакцией до отправки PUT.
+      if (!id) fail('KP_INVALID_TERMINOLOGY', issue, 400);
+      const current = await this.getDocument(id);
+      if (current.revision === expectedRevision) {
+        const changed = terminologyError(state, current.state);
+        if (changed) fail('KP_INVALID_TERMINOLOGY', changed, 400);
+      }
+    }
     if (state.items.some(item => item && Object.hasOwn(item, 'specifications'))) {
       const capabilities = await this.getCapabilities();
       if (!capabilities.specifications) fail('KP_SPECIFICATIONS_UNSUPPORTED', 'Текущая CRM ещё использует products. Для сохранения уже записанного канонического состояния требуется обновление CRM. Новые характеристики готовьте в совместимых блоках products.');
