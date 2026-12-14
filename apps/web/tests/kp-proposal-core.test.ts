@@ -226,7 +226,7 @@ test("role, live binding, current LEAD and revision guards reject without a part
   }
   await assert.rejects(save(f, first.result, first.result.state, { expectedRevision: 99 }), /изменено другим/);
   const project = f.state.projects.find(row => row.id === first.result.projectId)!;
-  project.stage = "ESTIMATE"; const before = f.cloneState(); await assert.rejects(save(f, first.result), /только в проекте/); assert.deepEqual(f.cloneState(), before);
+  project.stage = "CONTRACT"; const before = f.cloneState(); await assert.rejects(save(f, first.result), /только в проекте/); assert.deepEqual(f.cloneState(), before);
   f.state.projects.find(row => row.id === first.result.projectId)!.stage = "LEAD"; assert.equal((await save(f, first.result)).result.ok, true);
   f.state.proposals[0].isArchive = true;
   assert.equal((await save(f, first.result, { ...first.result.state, items: [{ ...first.result.state.items[0], name: "Изменено" }] })).result.revision, 1);

@@ -69,7 +69,7 @@ export function normalizeListQuery(section: ListSection, query: string) {
         continue;
       }
       let values = parseListFilterValue(source.get(key) ?? undefined);
-      if (key === config.statusKey) values = activeListStatusValues(values, config.statuses, section === "projects" ? ["PAUSED", "RECLAMATION"] : ["RECLAMATION"]);
+      if (key === config.statusKey) values = activeListStatusValues(values, config.statuses, section === "projects" ? ["ESTIMATE", "PAUSED", "RECLAMATION"] : ["RECLAMATION"]);
       const encoded = encodeListFilterValue(values);
       if (encoded !== null) result.set(key, encoded);
     }

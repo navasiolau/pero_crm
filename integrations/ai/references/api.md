@@ -37,7 +37,7 @@
 
 Генерация PDF принимает только `{operationId,expectedRevision}`. После ответа читать тот же job, пока `state=SUCCEEDED`; `FAILED`/`CANCELLED` не являются выпуском. `result` содержит artifactId, необязательный versionId, fileName, mimeType, downloadUrl. Долгий job не требует повторной генерации.
 
-Форма договора: `{contractId,revision,settings,profiles,sourceRefs,clientDefaults,clientBaseline}`. Путь использует **ID основного КП**, не contractId. Сохранение: `{documentId,expectedRevision,operationId,clientBaseline,sourceRefs,settings}`; генерация — те же поля без settings. `sourceRefs=[{proposalId,expectedRevision}]` берутся из свежей формы; baseline защищает от смены реквизитов между открытием и выпуском. Для изменения состава источников снова открыть форму. Выбранные КП должны пройти исходные проверки валюты и заказчика. Выпуск переводит все включённые «Лид»/«Просчёт» в «Договор».
+Форма договора: `{contractId,revision,settings,profiles,sourceRefs,clientDefaults,clientBaseline}`. Путь использует **ID основного КП**, не contractId. Сохранение: `{documentId,expectedRevision,operationId,clientBaseline,sourceRefs,settings}`; генерация — те же поля без settings. `sourceRefs=[{proposalId,expectedRevision}]` берутся из свежей формы; baseline защищает от смены реквизитов между открытием и выпуском. Для изменения состава источников снова открыть форму. Выбранные КП должны пройти исходные проверки валюты и заказчика. Выпуск переводит все включённые «Лид» в «Договор».
 
 Ошибки `401/403` требуют проверки ключа/прав, `409` — новой ревизии/этапа/базового снимка, `410` — недоступного изображения после срока хранения. Не обходить их передачей state напрямую в renderer.
 

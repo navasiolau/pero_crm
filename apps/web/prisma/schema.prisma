@@ -119,7 +119,6 @@ model User {
 
 enum ProjectStage {
   LEAD // Лид
-  ESTIMATE // Просчёт
   CONTRACT // Договор
   IN_WORK // В работе
   DONE // Завершён

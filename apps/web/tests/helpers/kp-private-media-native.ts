@@ -154,7 +154,7 @@ export async function verifyKpPrivateMediaNative(tx: Prisma.TransactionClient, r
     assert.ok(objects.has(projectId + "/" + firstCopy.storedName));
     checks.push("native-aged-media-reads-and-same-id-restoration");
 
-    control.onPut = async () => { await tx.project.update({ where: { id: projectId }, data: { stage: "ESTIMATE" } }); };
+    control.onPut = async () => { await tx.project.update({ where: { id: projectId }, data: { stage: "CONTRACT" } }); };
     await assert.rejects(uploadProposalImage(dependencies, { ...operation, operationId: randomUUID(), original, fileName: "Locked.png" }),
       error => error instanceof ProposalMediaError && error.code === "KP_MEDIA_LOCKED");
     const [pending] = await tx.$queryRaw<{ count: bigint }[]>`SELECT count(*) AS count FROM "ProposalMedia" WHERE "proposalId" = ${proposalId} AND "uploadState" = 'PENDING'`;

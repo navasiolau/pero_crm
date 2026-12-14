@@ -132,7 +132,7 @@ export function journalFieldLabel(path: string): string {
 export function journalEnumLabel(path: string, value: string, entity: string): string {
   const field = path.split(".").filter(part => !/^\d+$/.test(part)).at(-1) ?? "";
   let labels: Record<string, string> | undefined;
-  if (/^(?:stage|fromStage|toStage|projectStage)$/.test(field)) labels = { ...stageLabels, PAUSED: "Приостановлен", RECLAMATION: "Рекламация" };
+  if (/^(?:stage|fromStage|toStage|projectStage)$/.test(field)) labels = { ...stageLabels, ESTIMATE: "Просчёт", PAUSED: "Приостановлен", RECLAMATION: "Рекламация" };
   else if (/^(?:status|fromStatus|toStatus|productStatus|statusAtCompletion)$/.test(field)) labels = entity === "task"
     ? { DRAFT: "Черновик", NEW: "Новая", IN_PROGRESS: "В работе", DONE: "Выполнена" }
     : { ...productStatusLabels, ...projectMaterialStatusLabels, RECLAMATION: "Рекламация" };

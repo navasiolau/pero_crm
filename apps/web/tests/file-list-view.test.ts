@@ -147,7 +147,7 @@ test('engineer file status matrix is independent of assignment and checks produc
 test('general file stage matrix includes empty and refused projects and does not inherit product permissions',async()=>{
  const f=fixture('worker'),engineer={id:'unassigned',roles:['ENGINEER'] as Role[]};f.project.products=[];f.project.tasks=[];
  for(const stage of ['IN_WORK','DONE','REFUSED']){f.project.stage=stage;assert.ok(await resolveUploadContext(f.db,engineer,{...context,productId:null}));}
- for(const stage of ['LEAD','ESTIMATE','CONTRACT']){f.project.stage=stage;assert.equal(await resolveUploadContext(f.db,engineer,{...context,productId:null}),null);}
+ for(const stage of ['LEAD','CONTRACT']){f.project.stage=stage;assert.equal(await resolveUploadContext(f.db,engineer,{...context,productId:null}),null);}
 });
 test('project controls preserve independent field uploads in CONTRACT without granting cover or foreign deletion',async()=>{
  const f=fixture('worker'),project={id:'j',stage:'CONTRACT' as const};f.product.status='PRODUCTION';

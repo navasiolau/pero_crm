@@ -2,7 +2,7 @@ import type { ProductStatus, ProjectStage, Role } from "@prisma/client";
 import { ADMIN_ROLES, hasAnyRole } from "./roles";
 
 export function isPreContractProjectStage(stage: ProjectStage): boolean {
-  return stage === "LEAD" || stage === "ESTIMATE";
+  return stage === "LEAD";
 }
 
 /** Неизвестный контекст черновика в старой форме не разрешает обход договора. */

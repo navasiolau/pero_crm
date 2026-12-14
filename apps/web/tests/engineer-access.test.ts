@@ -71,8 +71,6 @@ test("assigned engineering workspace task cannot expose an early parent through 
     assert.equal((await current()).length, 1);
     parent.stage = "LEAD";
     assert.deepEqual(await current(), []);
-    parent.stage = "ESTIMATE";
-    assert.deepEqual(await current(), []);
   } finally { parent.stage = previous; }
 });
 test("frozen reward cannot expose a Task whose Work is unbound or belongs to another Product/Project",async()=>{

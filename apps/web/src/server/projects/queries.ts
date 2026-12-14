@@ -146,7 +146,7 @@ export function parseProjectListParams(sp: Record<string, string | string[] | un
   };
   const stageValues = parseListFilterValue(get("stage"));
   // Невалидный этап игнорируется; область доступа ниже остаётся обязательной.
-  const stages = activeListStatusValues(stageValues, STAGES, ["PAUSED", "RECLAMATION"]) as ProjectStage[] | undefined;
+  const stages = activeListStatusValues(stageValues, STAGES, ["ESTIMATE", "PAUSED", "RECLAMATION"]) as ProjectStage[] | undefined;
   const sortRaw = get("sort");
   const sort = (Object.keys(PROJECT_SORT_MAP) as string[]).includes(sortRaw)
     ? (sortRaw as ProjectSortField)

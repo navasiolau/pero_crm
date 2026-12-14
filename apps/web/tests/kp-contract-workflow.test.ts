@@ -90,16 +90,16 @@ test("отменённая во время загрузки попытка не 
   assert.equal([...f.state.artifacts.values()].some(artifact => artifact.state === "READY"), false);
 });
 
-test('все этапы проекта: успешный договор продвигает только Лид и Просчёт, повтор не меняет результат', async () => {
-  for (const stage of ['LEAD', 'ESTIMATE', 'CONTRACT', 'IN_WORK', 'DONE', 'RECLAMATION', 'PAUSED', 'REFUSED']) {
+test('все этапы проекта: успешный договор продвигает только Лид, повтор не меняет результат', async () => {
+  for (const stage of ['LEAD', 'CONTRACT', 'IN_WORK', 'DONE', 'RECLAMATION', 'PAUSED', 'REFUSED']) {
     const prepared = await prepare(contractWorkflowFixture([source('cp_a', stage)]));
     assert.deepEqual(prepared.f.state.stages, [], 'сохранение и очередь не меняют этап');
     await prepared.workflow.runClaim(prepared.claim);
-    assert.deepEqual(prepared.f.state.stages, ['LEAD', 'ESTIMATE'].includes(stage) ? ['cp_a'] : [], stage);
+    assert.deepEqual(prepared.f.state.stages, stage === 'LEAD' ? ['cp_a'] : [], stage);
     assert.equal(prepared.f.state.versions.length, 1);
     await prepared.workflow.finalize(prepared.claim, { pdfs: [], docx: { id: 'unused', storageBinding: {}, key: '', sha256: '', size: 0 }, pageCounts: [] });
     assert.equal(prepared.f.state.versions.length, 1, 'повтор успешной операции не создаёт версию');
-    assert.deepEqual(prepared.f.state.stages, ['LEAD', 'ESTIMATE'].includes(stage) ? ['cp_a'] : [], stage);
+    assert.deepEqual(prepared.f.state.stages, stage === 'LEAD' ? ['cp_a'] : [], stage);
   }
 });
 
@@ -219,8 +219,8 @@ test("ошибка исходной Model не создаёт job и не мен
   assert.equal(f.state.jobs.size, 0); assert.deepEqual(f.state.stages, []);
 });
 
-test("успех выпускает всё одной транзакцией и переводит только Лид/Просчёт", async () => {
-  const f = contractWorkflowFixture([source("cp_a"), source("cp_b", "ESTIMATE"), source("cp_c", "IN_WORK"), source("cp_d", "PAUSED"), source("cp_e", "REFUSED")]);
+test("успех выпускает всё одной транзакцией и переводит только Лид", async () => {
+  const f = contractWorkflowFixture([source("cp_a"), source("cp_b", "CONTRACT"), source("cp_c", "IN_WORK"), source("cp_d", "PAUSED"), source("cp_e", "REFUSED")]);
   const workflow = createContractWorkflow(f.ports), form = await workflow.form(contractActor, "cp_a");
   const refs = f.state.sources.map(row => ({ proposalId: row.proposalId, expectedRevision: row.revision }));
   form.settings.proposalIds = refs.map(ref => ref.proposalId);
@@ -233,7 +233,7 @@ test("успех выпускает всё одной транзакцией и 
   const claim = f.claim(String(job.id)), facts = structuredClone(f.state.financialFacts);
   const result = await workflow.runClaim(claim);
   assert.equal(f.state.jobs.get(claim.id)?.state, "SUCCEEDED"); assert.equal(f.state.versions.length, 1); assert.equal(f.state.sourceVersions.length, 1);
-  assert.deepEqual(f.state.stages, ["cp_a", "cp_b"]);
+  assert.deepEqual(f.state.stages, ["cp_a"]);
   assert.deepEqual(f.state.sources.map(row => row.project!.stage), ["CONTRACT", "CONTRACT", "IN_WORK", "PAUSED", "REFUSED"]);
   assert.deepEqual(f.state.financialFacts, facts); assert.equal(f.calls.filter(call => call === "dispatch").length, 1);
   assert.ok(f.calls.findIndex(call => call.startsWith("docx-cleanup:")) < f.calls.indexOf("upload:DOCX"));
@@ -263,7 +263,7 @@ test("изменения во время рендера не публикуют 
       if (kind === "client") prepared.f.state.clients[0].phone = "Изменено";
       if (kind === "proposal") prepared.f.state.sources[0].revision++;
       if (kind === "contract") prepared.f.state.contract!.revision++;
-      if (kind === "stage") prepared.f.state.sources[0].project!.stage = "ESTIMATE";
+      if (kind === "stage") prepared.f.state.sources[0].project!.stage = "CONTRACT";
       if (kind === "access") prepared.f.revoke();
       return new Uint8Array([80, 75, 3, 4]);
     };
@@ -282,12 +282,12 @@ test("ошибка перехода откатывает все публикац
 });
 
 test("договор после очистки изображений использует проверенный принятый PDF", async () => {
-  const prepared = await prepare(contractWorkflowFixture([source("cp_a", "ESTIMATE")]));
+  const prepared = await prepare(contractWorkflowFixture([source("cp_a", "CONTRACT")]));
   prepared.f.ports.io.renderPdf = async () => { throw Error("Нельзя рендерить удалённые изображения"); };
   await prepared.workflow.runClaim(prepared.claim);
   assert.equal(prepared.f.state.versions.length, 1); assert.equal(prepared.f.state.sourceVersions.length, 0);
   assert.ok(prepared.f.calls.includes("retained:cp_a"));
-  const bad = await prepare(contractWorkflowFixture([source("cp_a", "ESTIMATE")]));
+  const bad = await prepare(contractWorkflowFixture([source("cp_a", "CONTRACT")]));
   bad.f.ports.io.retainedPdf = async () => new Uint8Array(Buffer.from("%PDF-wrong"));
   await assert.rejects(bad.workflow.runClaim(bad.claim), /контрольной суммы/);
   assert.equal(bad.f.state.versions.length, 0); assert.deepEqual(bad.f.state.stages, []);

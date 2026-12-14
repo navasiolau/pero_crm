@@ -753,8 +753,9 @@ test("status/current-enums-reject-retired-values-and-archive-text-preserves-fact
   const productHistory = await tx.productStatusHistory.create({ data: { productId: product.id, fromStatus: "RECLAMATION", toStatus: "PRODUCTION" } });
   const completion = await tx.productPercentageCompletion.create({ data: { productId: product.id, kind: "ENGINEERING", state: "SKIPPED_ONCE", statusAtCompletion: "RECLAMATION", productCurrency: "BYN", reason: "Архивный факт209" } });
   const enums = await tx.$queryRaw<{ typname: string; enumlabel: string }[]>`SELECT t.typname,e.enumlabel FROM pg_type t JOIN pg_enum e ON e.enumtypid=t.oid WHERE t.typname IN ('ProjectStage','ProductStatus') ORDER BY t.typname,e.enumsortorder`;
-  assert.deepEqual(enums.filter(row => row.typname === "ProjectStage").map(row => row.enumlabel), ["LEAD", "ESTIMATE", "CONTRACT", "IN_WORK", "DONE", "REFUSED"]);
+  assert.deepEqual(enums.filter(row => row.typname === "ProjectStage").map(row => row.enumlabel), ["LEAD", "CONTRACT", "IN_WORK", "DONE", "REFUSED"]);
   assert.deepEqual(enums.filter(row => row.typname === "ProductStatus").map(row => row.enumlabel), ["DRAFT", "PREPARATION", "DESIGN", "PRODUCTION", "STORAGE", "INSTALLATION", "DONE"]);
+  await rejectedSql(tx, () => tx.$queryRawUnsafe(`SELECT 'ESTIMATE'::"ProjectStage"`));
   await rejectedSql(tx, () => tx.$queryRawUnsafe(`SELECT 'PAUSED'::"ProjectStage"`));
   await rejectedSql(tx, () => tx.$queryRawUnsafe(`SELECT 'RECLAMATION'::"ProductStatus"`));
   assert.deepEqual(await tx.projectStageHistory.findUniqueOrThrow({ where: { id: projectHistory.id } }), projectHistory);
@@ -787,11 +788,11 @@ test("numbering211/two-connection-create-delete-keeps-contiguous-live-numbers", 
 
 test("draft/bootstrap-history-defaults-numbering-and-stage-promotion", async () => fixture.rollback(async (tx, rows) => {
   const actors = await people(rows, "bootstrap");
-  for (const stage of ["LEAD", "ESTIMATE", "CONTRACT", "IN_WORK", "DONE"] as const) {
+  for (const stage of ["LEAD", "CONTRACT", "IN_WORK", "DONE"] as const) {
     const project = await rows.project(`stage-${stage.toLowerCase().replaceAll("_", "-")}`, { stage }), result = await products.createProductCore(actors.manager,
       { projectId: project.id, title: "Новое", quantity: 3, expectedPrice: 123.45 }, transactionIn(tx));
     assert.equal(result.ok, true); if (!result.ok) assert.fail("PRODUCT_CREATE_REQUIRED");
-    const expected = stage === "LEAD" || stage === "ESTIMATE" ? "DRAFT" : "PREPARATION";
+    const expected = stage === "LEAD" ? "DRAFT" : "PREPARATION";
     assert.equal(result.product.status, expected); assert.equal(result.product.number, `${project.number}.1`);
     assert.equal((await tx.productStatusHistory.findFirstOrThrow({ where: { productId: result.product.id } })).toStatus, expected);
     assert.equal(await tx.productPercentageConfig.count({ where: { productId: result.product.id } }), 3);
@@ -807,11 +808,11 @@ test("draft/bootstrap-history-defaults-numbering-and-stage-promotion", async () 
     const result = await products.createProductCore(actors.manager, { projectId: project.id, title: "Импорт" }, transactionIn(tx));
     assert.equal(result.ok && result.product.status, prior === "CONTRACT" ? "PREPARATION" : "DRAFT");
   }
-  const c = await tree(tx, rows, "promote", "ESTIMATE", "DRAFT");
+  const c = await tree(tx, rows, "promote", "LEAD", "DRAFT");
   const design = await rows.product("existing-design", c.project.id, { status: "DESIGN", quantity: 5, expectedPrice: "250" });
   const deleted = await rows.product("deleted-draft", c.project.id, { status: "DRAFT", deletedAt: new Date(0) });
   const before = await tx.product.findMany({ where: { projectId: c.project.id }, orderBy: { id: "asc" } });
-  const input = { projectId: c.project.id, expectedStage: "ESTIMATE", toStage: "CONTRACT", clientMutationId: randomUUID() };
+  const input = { projectId: c.project.id, expectedStage: "LEAD", toStage: "CONTRACT", clientMutationId: randomUUID() };
   const result = await stages.patchProjectStageTransaction(c.manager, input, tx); assert.equal(result.result.ok, true);
   assert.equal((await tx.product.findUniqueOrThrow({ where: { id: c.product.id } })).status, "PREPARATION");
   assert.equal((await tx.product.findUniqueOrThrow({ where: { id: design.id } })).status, "DESIGN");
@@ -832,23 +833,23 @@ test("draft/bootstrap-history-defaults-numbering-and-stage-promotion", async () 
   assert.equal((await tx.product.findUniqueOrThrow({ where: { id: later.id } })).status, "DRAFT");
   const stale = await stages.patchProjectStageTransaction(c.manager, { ...input, clientMutationId: randomUUID() }, tx);
   assert.equal(stale.result.kind, "conflict");
-  for (const [from, to] of [["CONTRACT", "LEAD"], ["LEAD", "ESTIMATE"], ["ESTIMATE", "IN_WORK"]] as const) {
+  for (const [from, to] of [["CONTRACT", "LEAD"], ["LEAD", "IN_WORK"]] as const) {
     assert.equal((await stages.patchProjectStageTransaction(c.manager, { ...input, expectedStage: from, toStage: to, clientMutationId: randomUUID() }, tx)).result.ok, true);
     assert.equal((await tx.product.findUniqueOrThrow({ where: { id: later.id } })).status, "DRAFT");
   }
   const next = await products.createProductCore(c.manager, { projectId: c.project.id, title: "Номер после удалённого" }, transactionIn(tx));
   assert.equal(next.ok, true); if (next.ok) assert.equal(next.product.suffixInt, 4);
-  const failing = await tree(tx, rows, "promotion-fault", "ESTIMATE", "DRAFT");
+  const failing = await tree(tx, rows, "promotion-fault", "LEAD", "DRAFT");
   const event = await tx.domainEvent.create({ data: { type: "ci.promotion-collision", actor: c.manager.id, payload: {} } });
   const snapshot = await nativeSnapshot(tx);
   await rejectedSql(tx, () => stages.patchProjectStageTransaction(c.manager,
-    { projectId: failing.project.id, expectedStage: "ESTIMATE", toStage: "CONTRACT", clientMutationId: randomUUID() },
+    { projectId: failing.project.id, expectedStage: "LEAD", toStage: "CONTRACT", clientMutationId: randomUUID() },
     commandTx(tx, { actor: c.manager, db: tx, failEventId: event.id })), /Unique constraint/);
   assert.deepEqual(await nativeSnapshot(tx), snapshot);
 }));
 
 test("draft/privacy-real-readers-joins-notifications-and-operational-denials", async () => fixture.rollback(async (tx, rows) => {
-  const c = await tree(tx, rows, "privacy", "ESTIMATE", "DRAFT"), assigned = c.engineer.id;
+  const c = await tree(tx, rows, "privacy", "LEAD", "DRAFT"), assigned = c.engineer.id;
   const visible = await rows.product("privacy-normal", c.project.id, { status: "DESIGN", engineerId: assigned, expectedPrice: "30.00", quantity: 2 });
   const task = await tx.task.create({ data: { projectId: c.project.id, productId: c.product.id, workId: c.work.id, assigneeId: assigned, title: "Черновая задача", quantity: "1" } });
   const files = await Promise.all([true, false].map(direct => tx.file.create({ data: { projectId: c.project.id, productId: direct ? c.product.id : null,
@@ -918,7 +919,7 @@ test("draft/privacy-real-readers-joins-notifications-and-operational-denials", a
     assert.equal((await statuses.changeProductStatusTransaction(tx, actor, c.product.id, "PREPARATION")).ok, false);
   }
   await assert.rejects(norms.addMaterialNorm(tx, { productId: c.product.id, materialId: c.material.id, quantityPerUnit: 1 }, c.manager), /Изделие не найдено/);
-  await stages.patchProjectStageTransaction(c.manager, { projectId: c.project.id, expectedStage: "ESTIMATE", toStage: "CONTRACT", clientMutationId: randomUUID() }, tx);
+  await stages.patchProjectStageTransaction(c.manager, { projectId: c.project.id, expectedStage: "LEAD", toStage: "CONTRACT", clientMutationId: randomUUID() }, tx);
   await run(c.manager, tx, async () => assert.ok(await productQueries.getProductFor(c.manager.id, c.manager.roles, c.product.id)));
   assert.equal((await tx.product.findUniqueOrThrow({ where: { id: c.product.id } })).expectedPrice!.toFixed(2), "200.00");
   assert.equal((await tx.product.findUniqueOrThrow({ where: { id: c.product.id } })).quantity, 5);
@@ -1101,7 +1102,7 @@ for (const order of ["save-first", "stage-first"] as const) {
       ...prepared.created.state, order: { ...(prepared.created.state.order as Prisma.JsonObject), project: "Редакция после сохранения КП185" },
       items: [{ ...prepared.created.state.items[1], name: "Вторая стала первой" }, { id: newItemId, name: "Новая позиция КП185", qty: 3 }],
     } };
-    const stageInput = { projectId, expectedStage: "LEAD", toStage: "ESTIMATE", clientMutationId: randomUUID() };
+    const stageInput = { projectId, expectedStage: "LEAD", toStage: "IN_WORK", clientMutationId: randomUUID() };
     const save = (db: PrismaClient) => realTransaction(db)(tx => proposals.saveProposalInTransaction(tx, actor, saveInput, hooks));
     const leaveLead = (db: PrismaClient) => realTransaction(db)(tx => stages.patchProjectStageTransaction(actor, stageInput, tx));
     const isLocked = (error: unknown) => typeof error === "object" && error !== null && "kind" in error && error.kind === "locked";
@@ -1150,16 +1151,16 @@ for (const order of ["save-first", "stage-first"] as const) {
     } else {
       const [changed] = await overlap(actor, () => leaveLead(fixture.db), () => assert.rejects(save(fixture.peer), isLocked), true);
       await assertProjectRowLock();
-      assert.equal(changed.result.ok, true); assert.equal(changed.result.stage, "ESTIMATE"); assert.equal(changed.eventIds.length, 1);
+      assert.equal(changed.result.ok, true); assert.equal(changed.result.stage, "IN_WORK"); assert.equal(changed.eventIds.length, 1);
       const after = await snapshot();
-      assert.equal(after.project.stage, "ESTIMATE"); assert.equal(after.project.title, before.project.title);
+      assert.equal(after.project.stage, "IN_WORK"); assert.equal(after.project.title, before.project.title);
       assert.equal(after.proposal.revision, revision); assert.deepEqual(after.proposal.state, before.proposal.state);
       assert.equal(after.proposal.acceptedVersionId, prepared.versionId); assert.ok(after.proposal.acceptedAt);
       assert.equal(after.proposal.retentionEpoch, before.proposal.retentionEpoch + 1);
       assert.deepEqual(after.products, before.products); assert.deepEqual(after.items, before.items); assert.deepEqual(after.statusHistory, before.statusHistory);
       assert.deepEqual(after.receipts, before.receipts, "KP185_REJECTED_SAVE_MUST_NOT_CREATE_RECEIPT");
       assert.equal(after.stageHistory.length, before.stageHistory.length + 1);
-      assert.equal(after.stageHistory.filter(row => row.fromStage === "LEAD" && row.toStage === "ESTIMATE" && row.changedById === actor.id).length, 1);
+      assert.equal(after.stageHistory.filter(row => row.fromStage === "LEAD" && row.toStage === "IN_WORK" && row.changedById === actor.id).length, 1);
       const receipt = await fixture.db.changeLog.findUniqueOrThrow({ where: { id: `project-stage:${stageInput.clientMutationId}` } });
       assert.equal(receipt.actorId, actor.id); assert.equal(receipt.entityId, projectId); assert.equal(receipt.action, "stage"); assert.equal(receipt.field, "stage");
       assert.equal(await fixture.db.domainEvent.count({ where: { actor: actor.id, type: "project.stageChanged" } }), 1);
@@ -1178,10 +1179,10 @@ for (const order of ["save-first", "stage-first"] as const) {
 test("draft/create-contract-number-races-real-project-lock", async () => {
   const actors = await people(fixture, "draft-races");
   for (const direction of ["create-first", "contract-first"] as const) {
-    const project = await fixture.project(direction, { stage: "ESTIMATE", managerId: actors.manager.id });
+    const project = await fixture.project(direction, { stage: "LEAD", managerId: actors.manager.id });
     const create = (db: PrismaClient) => products.createProductCore(actors.manager, { projectId: project.id, title: "Новый шкаф", quantity: 3, expectedPrice: 123.45 }, realTransaction(db));
     const contract = (db: PrismaClient) => realTransaction(db)(tx => stages.patchProjectStageTransaction(actors.manager,
-      { projectId: project.id, expectedStage: "ESTIMATE", toStage: "CONTRACT", clientMutationId: randomUUID() }, tx));
+      { projectId: project.id, expectedStage: "LEAD", toStage: "CONTRACT", clientMutationId: randomUUID() }, tx));
     // Оба порядка ждут строку этого проекта; advisory этапа не блокирует создание изделия.
     if (direction === "create-first") {
       const [created, changed] = await overlap(actors.manager, () => create(fixture.db), () => contract(fixture.peer), false, project.id);
@@ -1195,7 +1196,7 @@ test("draft/create-contract-number-races-real-project-lock", async () => {
     assert.equal(await fixture.db.payrollEntry.count({ where: { projectId: project.id } }), 0);
     assert.equal(await fixture.db.productPercentageCompletion.count({ where: { productId: product.id } }), 0);
   }
-  const project = await fixture.project("number-race", { stage: "ESTIMATE" });
+  const project = await fixture.project("number-race", { stage: "LEAD" });
   const created = await overlap(actors.manager,
     () => products.createProductCore(actors.manager, { projectId: project.id, title: "Один" }, realTransaction(fixture.db)),
     () => products.createProductCore(actors.manager, { projectId: project.id, title: "Два" }, realTransaction(fixture.peer)));

@@ -12,7 +12,7 @@ test("engineer global read includes empty accepted projects and later products o
   for (const stage of ["CONTRACT", "IN_WORK", "DONE", "REFUSED"]) {
     assert.equal(matches({ ...project, stage, products: [] }, projectVisibilityWhere(engineer)), true, stage);
   }
-  for (const stage of ["LEAD", "ESTIMATE"]) {
+  for (const stage of ["LEAD"]) {
     assert.equal(matches({ ...project, stage, products: [product] }, projectVisibilityWhere(engineer)), false, stage);
     assert.equal(matches({ ...product, project: { ...project, stage }, engineerId: engineer.id }, productVisibilityWhere(engineer)), false, stage);
   }

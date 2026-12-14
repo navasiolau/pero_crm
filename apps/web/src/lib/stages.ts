@@ -1,11 +1,11 @@
 import type { ProjectStage } from "@prisma/client";
 
-export const ACTIVE_PROJECT_STAGE_IDS = ["LEAD", "ESTIMATE", "CONTRACT", "IN_WORK", "DONE", "REFUSED"] as const satisfies readonly ProjectStage[];
+export const ACTIVE_PROJECT_STAGE_IDS = ["LEAD", "CONTRACT", "IN_WORK", "DONE", "REFUSED"] as const satisfies readonly ProjectStage[];
 export function isActiveProjectStage(value: unknown): value is (typeof ACTIVE_PROJECT_STAGE_IDS)[number] {
   return ACTIVE_PROJECT_STAGE_IDS.some(stage => stage === value);
 }
 
-// Этапы проекта (§6): 5 основных + служебные состояния.
+// Этапы проекта (§6): 4 основных + служебные состояния.
 // Общий модуль для сервера и клиента.
 export const STAGES: {
   id: ProjectStage;
@@ -13,7 +13,6 @@ export const STAGES: {
   service?: boolean;
 }[] = [
   { id: "LEAD", label: "Лид" },
-  { id: "ESTIMATE", label: "Просчёт" },
   { id: "CONTRACT", label: "Договор" },
   { id: "IN_WORK", label: "В работе" },
   { id: "DONE", label: "Завершён" },
@@ -34,11 +33,6 @@ export const stageStyles: Record<
     column: "border-blue-500/50 bg-blue-500/10",
     header: "text-blue-700 dark:text-blue-400",
     badge: "bg-blue-500/10 text-blue-700 dark:text-blue-400",
-  },
-  ESTIMATE: {
-    column: "border-violet-500/50 bg-violet-500/10",
-    header: "text-violet-700 dark:text-violet-400",
-    badge: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
   },
   CONTRACT: {
     column: "border-cyan-500/50 bg-cyan-500/10",
