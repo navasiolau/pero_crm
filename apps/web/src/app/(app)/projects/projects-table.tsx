@@ -38,6 +38,10 @@ export function ProjectsTable({
     <TableThumbnail entity="project" number={row.number} title={row.title} href={projectDetailHref(row.id, query)} file={row.coverFile} />
   );
 
+  const projectTitle = (row: ProjectCard) => (
+    <span className="line-clamp-2" title={row.title}>{row.title}</span>
+  );
+
   const columns: DataColumn<ProjectCard>[] = [
     {
       id: "number",
@@ -55,21 +59,8 @@ export function ProjectsTable({
       id: "title",
       header: "Название",
       sortable: true,
-      cell: (row) => row.title,
-    },
-    {
-      id: "client",
-      header: "Клиент",
-      sortable: true,
-      cell: (row) => (
-        <Link
-          href="/clients"
-          className="underline-offset-2 hover:underline"
-          onClick={(event) => event.stopPropagation()}
-        >
-          {row.clientName}
-        </Link>
-      ),
+      className: "w-1/4 max-w-md whitespace-normal [overflow-wrap:anywhere]",
+      cell: projectTitle,
     },
     {
       id: "stage",
@@ -93,6 +84,22 @@ export function ProjectsTable({
       ),
     },
     {
+      id: "client",
+      header: "Клиент",
+      sortable: true,
+      className: "max-w-60 whitespace-normal [overflow-wrap:anywhere]",
+      cell: (row) => (
+        <Link
+          href="/clients"
+          className="line-clamp-2 underline-offset-2 hover:underline"
+          title={row.clientName}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {row.clientName}
+        </Link>
+      ),
+    },
+    {
       id: "products",
       header: "Изделий",
       sortable: true,
@@ -104,8 +111,9 @@ export function ProjectsTable({
       id: "manager",
       header: "Менеджер",
       sortable: true,
+      className: "max-w-60 whitespace-normal [overflow-wrap:anywhere]",
       cell: (row) => (
-        <span className="text-muted-foreground">{row.managerName ?? "—"}</span>
+        <span className="line-clamp-2 text-muted-foreground" title={row.managerName ?? undefined}>{row.managerName ?? "—"}</span>
       ),
     },
     ...(showAmount
@@ -133,12 +141,12 @@ export function ProjectsTable({
             {thumbnail(row)}
             <Link href={projectDetailHref(row.id, query)} className="min-h-12 min-w-0 flex-1 font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline">
               <span className="block text-xs text-muted-foreground">Проект <CardNumber>{row.number}</CardNumber></span>
-              {row.title}
+              {projectTitle(row)}
             </Link>
           </div>
           <Badge variant="outline" className={cn("border-transparent", stageStyles[row.stage].badge)}>{stageLabels[row.stage]} · {daysOnStage(row.stageChangedAt)} дн.</Badge>
           {row.hasMaterialShortage && <Badge variant="destructive"><TriangleAlert />Нехватка материалов</Badge>}
-          <dl className="flex w-full flex-col gap-2">
+          <dl className="flex w-full flex-col gap-2 [overflow-wrap:anywhere]">
             <div><dt className="text-xs text-muted-foreground">Клиент</dt><dd><Link href="/clients" className="block min-h-11 underline-offset-2 hover:underline">{row.clientName}</Link></dd></div>
             <div><dt className="text-xs text-muted-foreground">Менеджер</dt><dd>{row.managerName ?? "—"}</dd></div>
             <div><dt className="text-xs text-muted-foreground">Изделий</dt><dd>{row.productsCount}</dd></div>
