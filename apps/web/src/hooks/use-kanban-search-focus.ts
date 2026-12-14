@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
-import { suspendKanbanSnap } from "@/lib/kanban-scroll-snap";
+import { cancelDragReturn, suspendKanbanSnap } from "@/lib/kanban-scroll-snap";
 
 export interface KanbanSearchFocus {
   query: string;
@@ -58,6 +58,7 @@ export function useKanbanSearchFocus(boardRef: RefObject<HTMLDivElement | null>,
       // DOM/resize-событие продолжит тот же запрос без постоянного RAF polling.
       if (!target || target.width <= 0 || target.height <= 0 || bounds.width <= 0 || bounds.height <= 0) return;
       request.current.done = true;
+      cancelDragReturn(board);
       disconnect();
 
       restoreSnap.current?.();
