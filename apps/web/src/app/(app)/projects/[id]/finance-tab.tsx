@@ -14,6 +14,7 @@ import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import { formatAmount, formatMoneyTotal, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { deletePayment } from "@/server/payments/actions";
+import { ProjectCostSummary } from "@/components/project-cost-summary";
 import { ProjectExpenseLedger } from "@/components/project-expense-ledger";
 import { reportDocumentNames } from "@/lib/report-document-names";
 import { ReportDocumentButton } from "@/components/report-document-button";
@@ -195,11 +196,12 @@ export function FinanceTab({
           <CardContent>
             <div className="text-2xl font-semibold">
               {formatMoneyTotal(
-                economics.expensesTotal === null || economics.payrollTotal === null ? null : economics.expensesTotal + economics.payrollTotal,
+                economics.actualTotal !== undefined ? economics.actualTotal :
+                  economics.expensesTotal === null || economics.payrollTotal === null ? null : economics.expensesTotal + economics.payrollTotal,
                 "BYN",
               )}
             </div>
-            {economics.expenseBreakdown.length > 0 ? (
+            {!economics.costReport && economics.expenseBreakdown.length > 0 ? (
               <p className="text-xs text-muted-foreground">
                 {economics.expenseBreakdown
                   .map((item) => `${item.label}: ${formatMoneyTotal(item.amount, "BYN")}`)
@@ -241,6 +243,8 @@ export function FinanceTab({
         </Card>
       </div>
 
+      {economics.costReport && <ProjectCostSummary report={economics.costReport} />}
+
       {/* Приходы */}
       <div className="flex flex-col gap-3">
         <div className="flex items-center justify-between gap-3">
@@ -271,10 +275,9 @@ export function FinanceTab({
             Добавить расход
           </Button>
         </div>
-        <ProjectExpenseLedger rows={expenseRows} breakdown={economics.expenseBreakdown} onDelete={canEdit ? setDeleting : undefined} />
+        <ProjectExpenseLedger rows={expenseRows} products={economics.costReport?.lines} breakdown={economics.expenseBreakdown} onDelete={canEdit ? setDeleting : undefined} />
         <p className="text-xs text-muted-foreground">
-          Зарплата учитывается в марже автоматически из начислений по задачам
-          проекта — вносить её расходом не нужно.
+          Сдельные работы и проценты входят в расходы с момента начисления. Выплаты и авансы повторно не учитываются.
         </p>
       </div>
 

@@ -8,7 +8,7 @@ import {getProjectEconomics} from '@/server/finance/queries';
 import {FinanceTab} from '@/app/(app)/projects/[id]/finance-tab';
 export const dynamic='force-dynamic';
 export default async function FinanceProjectPage({params}:{params:Promise<{id:string}>}){
- const session=await scopedFinanceAuth();if(!session?.user||!hasAnyRole(session.user.roles,FINANCE_ROLES))redirect('/');const{id}=await params;const workspace=await loadFinanceProjectWorkspace(session.user,id,prisma,(projectId,facts)=>getProjectEconomics(projectId,prisma,facts));if(!workspace)notFound();
+ const session=await scopedFinanceAuth();if(!session?.user||!hasAnyRole(session.user.roles,FINANCE_ROLES))redirect('/');const{id}=await params;const workspace=await loadFinanceProjectWorkspace(session.user,id,prisma,(projectId,facts,actor)=>getProjectEconomics(projectId,prisma,facts,actor));if(!workspace)notFound();
  return <div className="flex min-w-0 flex-col gap-6">
    <PageHeader
      title={`Проект ${workspace.project.number} · ${workspace.project.title}`}

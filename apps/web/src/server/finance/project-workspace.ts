@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@prisma/client";
 import {activePaymentWhere} from '@/server/payments/active-records';
 import { getFinanceProjectRef, requireFinanceWorkspaceActor, type FinanceWorkspaceActor } from "./project-refs";
+import { projectCostView } from "./cost-view";
 import type { ProjectEconomics } from "./queries";
 import type { ProjectExpenseFacts } from "./project-expense-facts";
 import { loadProjectStockExpenses, projectExpenseRows } from "./project-expenses";
@@ -12,7 +13,7 @@ import { listActiveCashAccountOptions } from "./default-cash-core";
 export async function loadFinanceProjectWorkspace(
   actor: FinanceWorkspaceActor, identifier: string,
   db: Pick<PrismaClient, "project" | "payment" | "cashAccount" | "expenseArticle" | "user" | "stockMovement" | "orgSetting">,
-  getEconomics: (projectId: string, facts: ProjectExpenseFacts) => Promise<ProjectEconomics | null>,
+  getEconomics: (projectId: string, facts: ProjectExpenseFacts, actor: FinanceWorkspaceActor) => Promise<ProjectEconomics | null>,
 ) {
   requireFinanceWorkspaceActor(actor);
   const project = await getFinanceProjectRef(actor, identifier, db);
@@ -30,15 +31,14 @@ export async function loadFinanceProjectWorkspace(
   ]);
   const ids = [...new Set([...records, ...movements].map(row => row.createdById).filter((id): id is string => id !== null))];
   const [economics, people] = await Promise.all([
-    getEconomics(project.id, { payments: records, stockMovements: movements }),
+    getEconomics(project.id, { payments: records, stockMovements: movements }, actor),
     ids.length ? db.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : Promise.resolve([]),
   ]);
   if (!economics) return null;
   const names = new Map(people.map(person => [person.id, person.name]));
   return {
-    project, economics: { expectedPrice: economics.expectedPrice, paidTotal: economics.paidTotal, expensesTotal: economics.expensesTotal,
-      payrollTotal: economics.payrollTotal, margin: economics.margin, marginAtFullPrice: economics.marginAtFullPrice, expenseBreakdown: economics.expenseBreakdown },
+    project, ...projectCostView(actor, economics, projectExpenseRows(records, movements, names)),
     unavailableReason: economics.unavailableReason, payments: records.map(row => paymentView(row, names)),
-    expenseRows: projectExpenseRows(records, movements, names), cashAccounts, expenseArticles,
+    cashAccounts, expenseArticles,
   };
 }

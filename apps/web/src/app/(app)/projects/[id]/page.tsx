@@ -1,5 +1,6 @@
 import {ordinaryFileListView} from "@/server/files/list-view";
 import { projectProposalPdfFile } from "@/server/kp/project-pdf";
+import { projectCostView } from "@/server/finance/cost-view";
 import { paymentView } from "@/server/finance/payment-view";
 import { loadProjectStockExpenses, projectExpenseRows } from "@/server/finance/project-expenses";
 import nextDynamic from "next/dynamic";
@@ -98,7 +99,7 @@ export default async function ProjectPage({
         orderBy: { name: "asc" },
       }),
       // Данные вкладки «Финансы» (§11) — админу/директору/бухгалтеру
-      showFinance ? getProjectEconomics(project.id, prisma, { payments: project.payments, stockMovements: stockExpenses }) : Promise.resolve(null),
+      showFinance ? getProjectEconomics(project.id, prisma, { payments: project.payments, stockMovements: stockExpenses }, session.user) : Promise.resolve(null),
       showFinance
         ? listActiveCashAccountOptions(prisma)
         : Promise.resolve([]),
@@ -348,17 +349,8 @@ export default async function ProjectPage({
             <FinanceTab
               projectId={project.id}
               currency={project.currency}
-              economics={{
-                expectedPrice: economics.expectedPrice,
-                paidTotal: economics.paidTotal,
-                expensesTotal: economics.expensesTotal,
-                payrollTotal: economics.payrollTotal,
-                margin: economics.margin,
-                marginAtFullPrice: economics.marginAtFullPrice,
-                expenseBreakdown: economics.expenseBreakdown,
-              }}
+              {...projectCostView(session.user, economics, projectExpenseRows(project.payments, stockExpenses, uploaderNames))}
               payments={project.payments.map(payment => paymentView(payment, uploaderNames))}
-              expenseRows={projectExpenseRows(project.payments, stockExpenses, uploaderNames)}
               cashAccounts={cashAccounts.map((account) => ({
                 id: account.id,
                 name: account.name,
