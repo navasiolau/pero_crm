@@ -15,6 +15,7 @@ const bundle=build({stdin:{contents:`
  import React from 'react';import {createRoot} from 'react-dom/client';
  import {MaterialsTab} from '@/app/(app)/projects/[id]/materials-tab';
  import {OrganizationPaymentsView} from '@/components/organization-payments-view';
+ import {ProjectCostSummary} from '@/components/project-cost-summary';
  import {ProjectExpenseLedger} from '@/components/project-expense-ledger';
  const material={id:'m',name:'Петля',sku:null,unit:'шт',purchasePrice:20,stock:5};
  const legacy={id:'line',materialId:'m',materialName:'Петля',materialSku:null,unit:'шт',purchasePrice:20,quantityPerUnit:2,quantity:2,issuedQty:4,debt:0,available:5,status:'FULFILLED',comment:null,warehouseReady:true,returnSources:[],legacyReturnQuantity:1};
@@ -22,6 +23,7 @@ const bundle=build({stdin:{contents:`
   const [sources,setSources]=React.useState(window.__legacy?[]:[{id:'issue',materialId:'m',materialName:'Петля',unit:'шт',createdAt:'2026-10-08T00:00:00Z',quantity:3,unitPrice:'20.000000001'}]);
   window.__removeSources=()=>setSources([]);
   if(window.__ledger==='organization')return <OrganizationPaymentsView direction="EXPENSE" rows={window.__payments} cashAccounts={[{id:'cash',name:'Основная касса',currency:'BYN'}]} expenseArticles={[{id:'article',name:'Материалы'}]} projects={[]} stockMaterials={[material]}/>;
+  if(window.__ledger==='detail')return <div className="space-y-5"><ProjectCostSummary report={window.__report}/><ProjectExpenseLedger rows={window.__expenseRows} products={window.__report.lines} breakdown={window.__breakdown}/></div>;
   if(window.__ledger==='project')return <ProjectExpenseLedger rows={window.__expenseRows} breakdown={window.__breakdown} onDelete={payment=>window.__deletedPayment=payment.id}/>;
   return <MaterialsTab productId="p" lines={window.__legacy?[legacy]:[]} movements={[]} options={[]} issueOptions={[material]} returnSources={sources} warehouseReady={true} materialsTotalByn={60} canManage={false} canIssueReturn={true} showMoney={true}/>;
  }
@@ -204,4 +206,43 @@ test('expense search and compact desktop/mobile documents expose all three recei
   const viewer=page.getByRole('dialog',{name:'Полноэкранный просмотр изображения',exact:true});await viewer.waitFor();
   assert.equal(await viewer.getByRole('img',{name:'Receipt195.png',exact:true}).getAttribute('src'),'/api/finance/documents/report2');
  },[paidRow,{...paidRow,id:'other',comment:'Прочий расход',stockPurchase:null,reportDocument:null,reportDocuments:[]}]);
+});
+
+test('Сводка и журнал проекта на двух экранах, выбор позиции, статьи и просмотр начисления', async()=>{
+ const context=await browser.newContext({viewport:{width:1366,height:850}});
+ try {
+  const page=await context.newPage();page.setDefaultTimeout(5000);
+  await page.setContent('<style>'+await css+'</style><main id="root" class="min-w-0 p-4"></main>');
+  await page.evaluate(()=>{
+    const a={id:'a',number:'205.1'},b={id:'b',number:'205.2'};
+    const amounts=(engineering,other)=>({MATERIAL:0,PIECE:0,ASSEMBLY:0,INSTALLATION:0,ENGINEERING:engineering,OTHER:other,TOTAL:engineering+other});
+    window.__report={lines:[{product:a,amounts:amounts(45,0)},{product:b,amounts:amounts(70,0)},{product:null,amounts:amounts(0,40)}],total:amounts(115,40)};
+    window.__ledger='detail';
+    const article={key:'labor:ENGINEERING',label:'Проектирование'},cash={key:'logistics',label:'Логистика'};
+    window.__breakdown=[{...article,amount:115},{...cash,amount:40}];
+    window.__expenseRows=[a,b,null].map((product,i)=>({
+      id:String(i),sourceId:'test'+i,date:'2026-12-01T10:00:00Z',source:product?'PERCENTAGE':'PAYMENT',
+      article:product?article:cash,bynAmount:[45,70,40][i],payment:product?null:{cashAccountName:'Основная',amount:40,currency:'BYN'},
+      labor:product?{product,title:'Проектирование',kind:'ENGINEERING',rate:'5',basis:i?'1400':'900',currency:'BYN',
+        recipients:[{name:'Инженер',bynAmount:i?70:45}]}:undefined
+    }));
+  });
+  await page.addScriptTag({content:(await bundle).outputFiles[0].text});
+  await page.getByText('Итого по проекту',{exact:true}).first().waitFor({state:'attached'});
+  assert.match(await page.getByRole('row').filter({hasText:'Итого по проекту'}).innerText(),/155/);
+  if(process.env.PERO_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.PERO_QA_SCREENSHOTS,'project.png'),fullPage:true});
+  await page.locator('#expense-product').click();
+  await page.locator('[data-slot=searchable-select-option]').filter({hasText:'205.2'}).click();
+  await page.getByLabel('Статья расходов').selectOption('labor:ENGINEERING');
+  assert.match(await page.getByText('По статье:').innerText(),/70/);
+  await page.getByRole('button',{name:'Открыть',exact:true}).click();
+  const dialog=page.locator('[data-slot="dialog-content"]');
+  assert.match(await dialog.innerText(),/База расчёта/);
+  assert.equal(await dialog.getByText('Удалить расход').count(),0);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({width:390,height:844});
+  await dialog.waitFor({state:'hidden'});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(process.env.PERO_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.PERO_QA_SCREENSHOTS,'project-mobile.png'),fullPage:true});
+ }finally{await context.close();}
 });

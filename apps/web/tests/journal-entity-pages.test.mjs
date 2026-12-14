@@ -29,6 +29,7 @@ const boundaries = {
   "@/server/kp/project-pdf": "export const projectProposalPdfFile=async()=>null;",
   "@/server/finance/payment-view": "export const paymentView=x=>x;",
   "@/server/finance/project-expenses": "export const loadProjectStockExpenses=async()=>[];export const projectExpenseRows=()=>[];",
+  "@/server/finance/cost-view": "export const projectCostView=()=>({});",
   "@/server/finance/queries": "export const getProjectEconomics=async()=>null;",
   "@/server/finance/default-cash-core": "export const listActiveCashAccountOptions=async()=>[];",
   "@/server/plugins/run-log": "export const getPluginSettings=async()=>({});",

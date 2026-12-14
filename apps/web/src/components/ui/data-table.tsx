@@ -71,6 +71,7 @@ export function DataTable<TRow extends { id: string }>({
   server,
   renderMobileCard,
   tableSummary,
+  footerRow,
   tableHeaderClassName,
 }: {
   columns: DataColumn<TRow>[];
@@ -88,7 +89,9 @@ export function DataTable<TRow extends { id: string }>({
   /** Карточный вид до 768 px; данные, сортировка и пагинация общие. */
   renderMobileCard?: (row: TRow) => ReactNode;
   /** Общий заголовок таблицы и карточек, включая счётчик записей. */
-  tableSummary?: ReactNode;
+  tableSummary?: ReactNode | ((filtered: TRow[]) => ReactNode);
+  /** Итог по всему набору. Строка не участвует в сортировке и пагинации. */
+  footerRow?: TRow;
   tableHeaderClassName?: string;
 }) {
   const telegram = useTelegramFinanceUi();
@@ -236,7 +239,7 @@ export function DataTable<TRow extends { id: string }>({
       )}
 
       <div className={hasSummary ? "min-w-0 overflow-hidden rounded-xl border" : "contents"}>
-        {hasSummary && <div className="border-b px-3 py-2">{tableSummary}</div>}
+        {hasSummary && <div className="border-b px-3 py-2">{typeof tableSummary === "function" ? tableSummary(filtered) : tableSummary}</div>}
         {mobileCard ? (
           <div className={cn("flex min-w-0 flex-col gap-3 md:hidden", hasSummary && "p-2")}>
             {(!telegram || sortOptions.some(column => server || column.sortValue)) && <label className="flex min-w-0 flex-col gap-1 text-sm">
@@ -274,6 +277,7 @@ export function DataTable<TRow extends { id: string }>({
                   event.preventDefault(); onRowClick(row);
                 }
               }}>{mobileCard(row)}</article>)}
+            {footerRow && <div className="rounded-lg bg-muted p-3 font-semibold">{mobileCard(footerRow)}</div>}
             {pageRows.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">{emptyText}</p>}
           </div>
         ) : null}
@@ -328,6 +332,9 @@ export function DataTable<TRow extends { id: string }>({
                   </TableCell>
                 </TableRow>
               ) : null}
+              {footerRow && <TableRow className="bg-muted font-semibold">
+                {columns.map(column => <TableCell key={column.id} className={column.className}>{column.cell(footerRow)}</TableCell>)}
+              </TableRow>}
             </TableBody>
           </Table>
         </div>
