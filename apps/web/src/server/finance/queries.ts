@@ -6,7 +6,10 @@ import { projectTotal as calculateProjectTotal } from "@/lib/product-quantity";
 import { prisma } from "@/lib/prisma";
 import { Prisma,type PrismaClient } from "@prisma/client";
 
-import { sumHistoricalByn, sumByn, subtractByn, BYN_UNAVAILABLE_REASON } from "@/lib/history-byn";
+import { readLaborCosts, workCostSelect, detailedCostsAllowed } from "./labor-costs";
+import type { FinanceWorkspaceActor } from "./project-refs";
+import type { ExpenseProduct, ProjectExpenseRow } from "./contracts";
+import { sumByn, subtractByn, BYN_UNAVAILABLE_REASON } from "@/lib/history-byn";
 import { summarizeProjectExpenses, type ProjectExpenseFacts, type ExpenseBreakdownRow } from "./project-expense-facts";
 import { markDefaultCashAccount, readDefaultCashAccount } from "./default-cash-core";
 
@@ -82,6 +85,8 @@ export async function listExpenseArticles(): Promise<ExpenseArticleView[]> {
 }
 
 export type ProjectEconomics = {
+  actualTotal?: number | null;
+  details?: { products: ExpenseProduct[]; accruals: ProjectExpenseRow[] };
   currency: string;
   unavailableReason: string | null;
   expectedPrice: number | null;
@@ -100,6 +105,7 @@ export async function getProjectEconomics(
   projectId: string,
   database:Pick<PrismaClient,"project"|"payment"|"payrollEntry"|"stockMovement"|"productStageSettlement"|"productPercentageCompletion">=prisma,
   facts?: ProjectExpenseFacts,
+  actor?: FinanceWorkspaceActor,
 ): Promise<ProjectEconomics | null> {
   const project = await database.project.findUnique({
     where: { id: projectId },
@@ -111,13 +117,15 @@ export async function getProjectEconomics(
       installation: true,
       servicesTotal: true,
       proposalRoundingAdjustment: true,
-      products: { where: { deletedAt: null }, select: { expectedPrice: true, quantity: true } },
+      products: { where: { deletedAt: null }, orderBy: { suffixInt: "asc" },
+        select: { id: true, number: true, expectedPrice: true, quantity: true } },
+      works: { select: workCostSelect },
     },
   });
   if (!project) return null;
   const currency = "BYN";
 
-  const [payments, payrollEntries, stockMovements, settlements, completions] = await Promise.all([
+  const [payments, labor, stockMovements] = await Promise.all([
     facts ? Promise.resolve(facts.payments) : database.payment.findMany({
       where: { ...activePaymentWhere, projectId },
       select: {
@@ -127,43 +135,26 @@ export async function getProjectEconomics(
         expenseArticle: { select: { id: true, name: true } },
       },
     }),
-    database.payrollEntry.findMany({
-      where: { projectId, settlementShareId: null, percentageCompletionShareId: null,percentageAdjustmentId:null },
-      select: { amount: true, currency: true, bynAmount: true },
-    }),
+    readLaborCosts(database, projectId, project.works ?? [], actor),
     // Списания материалов со склада (§12): цены хранятся в BYN (totalByn),
     // привязка — к изделиям этого проекта
     facts ? Promise.resolve(facts.stockMovements) : database.stockMovement.findMany({
       where: { ...activeStockMovementWhere, product: { projectId }, type: { in: ["EXPENSE", "RETURN"] } },
       select: { type: true, totalByn: true },
     }),
-    database.productStageSettlement.findMany({
-      where: { projectId },
-      select: { bynAmount: true },
-    }),
-    database.productPercentageCompletion.findMany({
-      where: { product: { projectId }, state: "SETTLED" },
-      select: { amount: true, payrollCurrency: true, bynAmount: true,shares:{select:{adjustments:{select:{delta:true}}}} },
-    }),
   ]);
 
   const { paidTotal, expensesTotal, expenseBreakdown } = summarizeProjectExpenses({ payments, stockMovements });
 
-  // Полные снимки учитывают даже доли, округлённые до нуля; связанные
-  // PayrollEntry исключены выше, чтобы не начислять одну сумму дважды.
-  const payrollTotal = sumByn([
-    sumHistoricalByn(payrollEntries),
-    sumHistoricalByn(settlements.map(row => ({ amount: row.bynAmount, bynAmount: row.bynAmount }))),
-    sumByn(completions.map(row => row.bynAmount?.toNumber() ?? null)),
-    sumByn(completions.flatMap(row=>(row.shares??[]).flatMap(share=>(share.adjustments??[]).map(adjustment=>adjustment.delta.toNumber())))),
-  ]);
+  const payrollTotal = labor.total;
+  const actualTotal = sumByn([expensesTotal, payrollTotal]);
   const round = (value: number) => new Prisma.Decimal(value).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toNumber();
   // Ожидаемая цена = Σ цен изделий + доставка/выгрузка/монтаж проекта
   const expectedRaw =
     calculateProjectTotal(project.products, project);
   const expectedPrice = project.currency === "BYN" && project.products.every(product => product.expectedPrice !== null) ? round(expectedRaw) : null;
 
-  if (payrollTotal === null || payrollTotal > 0) {
+  if (payrollTotal === null || payrollTotal !== 0) {
     expenseBreakdown.unshift({ key: "payroll", label: "Зарплата", amount: payrollTotal });
   }
 
@@ -174,11 +165,15 @@ export async function getProjectEconomics(
     paidTotal,
     expensesTotal,
     payrollTotal,
-    margin: subtractByn(subtractByn(paidTotal, expensesTotal), payrollTotal),
+    actualTotal,
+    ...(detailedCostsAllowed(actor) ? { details: {
+      products: project.products.map(({ id, number }) => ({ id, number })), accruals: labor.rows,
+    } } : {}),
+    margin: subtractByn(paidTotal, actualTotal),
     marginAtFullPrice:
       expectedPrice === null
         ? null
-        : subtractByn(subtractByn(expectedPrice, expensesTotal), payrollTotal),
+        : subtractByn(expectedPrice, actualTotal),
     expenseBreakdown,
   };
 }

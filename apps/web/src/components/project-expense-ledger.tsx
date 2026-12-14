@@ -10,7 +10,7 @@ import { formatAmount, formatDate, formatMoneyTotal } from "@/lib/format";
 import type { PaymentRow, ProjectExpenseRow } from "@/server/finance/contracts";
 import type { ExpenseBreakdownRow } from "@/server/finance/project-expense-facts";
 
-const sourceLabel = { PAYMENT: "Денежный расход", WAREHOUSE_ISSUE: "Выдача со склада", WAREHOUSE_RETURN: "Возврат на склад" };
+const sourceLabel = { PAYROLL: "Начисление", PERCENTAGE: "Процент за этап", ADJUSTMENT: "Корректировка", COMPENSATION: "Отмена / восстановление", PAYMENT: "Денежный расход", WAREHOUSE_ISSUE: "Выдача со склада", WAREHOUSE_RETURN: "Возврат на склад" };
 const precise = (value: string) => new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 9 }).format(Number(value));
 
 export function ProjectExpenseLedger({ rows, breakdown, onDelete }: {
