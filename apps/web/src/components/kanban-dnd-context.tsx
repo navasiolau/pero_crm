@@ -2,7 +2,7 @@
 
 import { DndContext, type DragStartEvent } from "@dnd-kit/core";
 import { useLayoutEffect, useRef, type ComponentProps } from "react";
-import { suspendKanbanSnap } from "@/lib/kanban-scroll-snap";
+import { suspendKanbanSnap, trackDragReturn } from "@/lib/kanban-scroll-snap";
 import { reflectKanbanScroll } from "@/lib/kanban-scroll-sync";
 
 function capture(event: DragStartEvent) {
@@ -38,6 +38,7 @@ function capture(event: DragStartEvent) {
   function finish() {
     if (!board || stopped) return;
     active = false;
+    trackDragReturn(board, stop, controller.signal);
     suspendKanbanSnap(board);
     restore();
     // Последний кадр автопрокрутки и последующая отрисовка ответа сервера.

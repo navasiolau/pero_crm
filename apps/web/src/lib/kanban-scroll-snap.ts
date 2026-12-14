@@ -36,3 +36,15 @@ export function suspendKanbanSnap(board: HTMLElement): () => void {
   window.addEventListener("keydown", keyboard);
   return restore;
 }
+
+// Новый подтверждённый поиск, ожидавший конца переноса, получает приоритет над его снимком.
+const pendingReturn = new WeakMap<HTMLElement, () => void>();
+
+export function trackDragReturn(board: HTMLElement, cancel: () => void, signal: AbortSignal) {
+  pendingReturn.set(board, cancel);
+  signal.addEventListener("abort", () => pendingReturn.delete(board), { once: true });
+}
+
+export function cancelDragReturn(board: HTMLElement) {
+  pendingReturn.get(board)?.();
+}
