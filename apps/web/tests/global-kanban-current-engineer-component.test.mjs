@@ -120,17 +120,14 @@ for (const board of ["global", "project"]) {
       assert.deepEqual(await page.evaluate(() => window.__writes), []);
     });
   });
-  test(`${board}: менеджер видит связанный черновик КП, но переход до договора закрыт`, async () => {
+  test(`${board}: менеджер не видит связанный черновик КП`, async () => {
     await withBoard(board, { roles: ['MANAGER'], status: 'DRAFT', projectStage: 'LEAD', canAccessDraft: true }, async page => {
-      assert.equal(await page.getByText('Черновики', {exact:true}).count(), 1);
-      assert.equal(await page.getByText('Контрольное изделие', {exact:true}).count(), 1);
-      assert.equal(await page.getByRole('button', {name:/^Перетащить /}).count(), 0);
-      await page.getByText('Контрольное изделие', {exact:true}).click();
-      assert.deepEqual(await page.evaluate(() => window.__nav), ['/products/p?returnTo='+encodeURIComponent(board === 'global' ? '/products?view=kanban' : '/projects/project?tab=products')]);
-      await page.evaluate(() => window.__setOptions({roles:['MANAGER','ENGINEER'],status:'DRAFT',projectStage:'CONTRACT',canAccessDraft:true}));
-      await page.waitForFunction(() => document.querySelectorAll('button[aria-label^="Перетащить "]').length === 1);
-      await page.evaluate(() => window.__setOptions({roles:['MANAGER'],status:'DRAFT',projectStage:'CONTRACT',canAccessDraft:false}));
-      await page.waitForFunction(() => !document.body.textContent.includes('Контрольное изделие'));
+      for (const roles of [['MANAGER'], ['MANAGER','ENGINEER']]) {
+        await page.evaluate(roles => window.__setOptions({roles,status:'DRAFT',projectStage:'CONTRACT',canAccessDraft:true}),roles);
+        assert.equal(await page.getByText('Черновики', {exact:true}).count(), 0);
+        assert.equal(await page.getByText('Контрольное изделие', {exact:true}).count(), 0);
+        assert.equal(await page.getByRole('button', {name:/^Перетащить /}).count(), 0);
+      }
       assert.deepEqual(await page.evaluate(() => window.__writes), []);
     });
   });

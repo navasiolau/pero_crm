@@ -5,6 +5,8 @@ import { displayClientName } from "@/lib/labels";
 import { MANAGER_ROLES, hasAnyRole } from "@/lib/roles";
 import {canViewProductMoney} from "@/lib/product-financial-access";
 import { ListParamsProvider } from "@/lib/list-params";
+import { canViewProductDrafts } from "@/lib/product-drafts";
+import { withoutDraftStatus } from "@/lib/list-state";
 import { listPreferences } from "@/server/list-preferences";
 import { listEngineers } from "@/server/projects/queries";
 import { getOwnProductPercentageTotals } from "@/server/product-percentage-pay/personal-payment";
@@ -32,7 +34,8 @@ export default async function ProductsPage({
 
   const rawParams = await searchParams;
   const state = await listPreferences.load("products", rawParams, { defaultEngineer: role.includes("ENGINEER") });
-  if (Object.keys(rawParams).length === 0) redirect(`/products?${state.query}`);
+  const visibleQuery = canViewProductDrafts(role) ? state.query : withoutDraftStatus(state.query);
+  if (Object.keys(rawParams).length === 0 || state.query !== visibleQuery) redirect(`/products?${visibleQuery}`);
   const params = Object.fromEntries(new URLSearchParams(state.query));
   const { filters, page, pageSize } = parseProductListParams(params);
   const view = params.view === "table" ? "table" : "kanban";

@@ -16,7 +16,7 @@ export interface ProductPercentageStatusContext {
 
 export function decideProductPercentageStatus(roles: Role[], input: ProductPercentageStatusContext): { allowed: boolean; error?: string } {
   if (!isActiveProductStatus(input.to)) return { allowed: false, error: "Этот статус изделия больше не используется" };
-  if ((input.from === "DRAFT" || input.to === "DRAFT") && !canViewProductDrafts(roles) && !(roles.includes("MANAGER") && input.canAccessDraft === true))
+  if ((input.from === "DRAFT" || input.to === "DRAFT") && !canViewProductDrafts(roles))
     return { allowed: false, error: "Недостаточно прав для изменения статуса изделия" };
   if (hasAnyRole(roles, MANAGER_ROLES)) return { allowed: true };
   if (!hasRole(roles, "ENGINEER") || !input.assignedEngineer)

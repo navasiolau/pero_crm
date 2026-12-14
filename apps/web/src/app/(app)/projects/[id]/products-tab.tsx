@@ -168,14 +168,14 @@ export function ProductsTab({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const visibleStatuses = visibleProductStatuses(actorRoles, initialProducts.some(product => product.canAccessDraft === true));
-  const visibleRows = initialProducts.filter(product => visibleProductStatuses(actorRoles, product.canAccessDraft).some(status => status.id === product.status));
+  const visibleStatuses = visibleProductStatuses(actorRoles);
+  const visibleRows = initialProducts.filter(product => visibleProductStatuses(actorRoles).some(status => status.id === product.status));
   const [products, setProducts] = useState(visibleRows);
 
   // Синхронизация с сервером после router.refresh() (создание изделия
   // и revalidatePath из server actions) — иначе канбан не видит новые данные.
   useEffect(() => {
-    setProducts(initialProducts.filter(product => visibleProductStatuses(actorRoles, product.canAccessDraft).some(status => status.id === product.status)));
+    setProducts(initialProducts.filter(product => visibleProductStatuses(actorRoles).some(status => status.id === product.status)));
   }, [initialProducts, actorRoles]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);

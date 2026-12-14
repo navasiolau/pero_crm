@@ -45,7 +45,7 @@ export function productStatusTargets(roles: readonly Role[], context: {
   noModel: boolean;
   canAccessDraft?: boolean;
 }): ProductStatus[] {
-  const visibleStatuses = visibleProductStatuses(roles, context.canAccessDraft);
+  const visibleStatuses = visibleProductStatuses(roles);
   if (!visibleStatuses.some(status => status.id === context.from) || isProductDraftLocked(context.from, context.projectStage)) return [];
   if (MANAGER_ROLES.some((role) => roles.includes(role)))
     return visibleStatuses.map((status) => status.id);

@@ -16,10 +16,10 @@ function check(html:string){const prep=html.indexOf('>Подготовка<'),de
 test('project mini kanban places preparation and its product before design',()=>{check(renderToStaticMarkup(React.createElement(ProductsTab,{projectId:'project',currency:'BYN',initialProducts:[product],canManage:true,actorRoles:['MANAGER'],actorUserId:'manager',showAmount:true,engineerOptions:[]})));});
 test('global kanban uses the same first preparation column and product',()=>{check(renderToStaticMarkup(React.createElement(ProductsKanban,{initialProducts:[product],canManage:true,actorRoles:['MANAGER'],showAmount:true})));});
 
-test('both boards show the server-granted proposal draft and filter an unrelated sibling',()=>{
+test('обе доски скрывают черновики даже при устаревшем разрешении из КП',()=>{
  const products=[{...product,id:'linked',title:'Черновик из КП',status:'DRAFT' as const,canAccessDraft:true},{...product,id:'sibling',title:'Чужой черновик',status:'DRAFT' as const}];
  const props={projectId:'project',projectStage:'LEAD' as const,currency:'BYN',initialProducts:products,canManage:true,actorRoles:['MANAGER' as const],actorUserId:'manager',showAmount:true,engineerOptions:[]};
  for(const html of [renderToStaticMarkup(React.createElement(ProductsTab,props)),renderToStaticMarkup(React.createElement(ProductsKanban,props))]){
-  assert.match(html,/Черновики/);assert.match(html,/Черновик из КП/);assert.doesNotMatch(html,/Чужой черновик/);assert.doesNotMatch(html,/aria-label="Перетащить /);
+  assert.doesNotMatch(html,/Черновик/);assert.doesNotMatch(html,/Чужой черновик/);assert.doesNotMatch(html,/aria-label="Перетащить /);
  }
 });

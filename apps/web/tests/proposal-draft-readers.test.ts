@@ -42,29 +42,22 @@ before(async () => {
   projectQueries = await import("../src/server/projects/queries");
 });
 
-test("actual list, direct card, project children and select options expose only the linked draft", async () => {
+test("actual list, direct card, project children and select options hide even the linked draft", async () => {
   for (const roles of [["MANAGER"], ["MANAGER", "ENGINEER"], ["MANAGER", "WORKER"]] as Role[][]) {
     const actor = { ...manager, roles };
     const list = await productQueries.listProducts(actor.id, roles, { activeOnly: false, statuses: ["DRAFT"] });
-    assert.deepEqual(list.rows.map(row => row.id), ["kp-linked"]); assert.equal(list.total, 1);
-    assert.equal(list.rows[0].canAccessDraft, true);
-    const direct = await productQueries.getProductFor(actor.id, roles, "kp-linked"); assert.ok(direct);
-    assert.equal(direct.canAccessDraft, true);
-    assert.equal(direct.tasks[0].id, "task-kp-linked");
-    for (const candidate of candidates.slice(1)) assert.equal(await productQueries.getProductFor(actor.id, roles, String(candidate.id)), null);
-    assert.deepEqual((await productQueries.listProductOptions(String(project.id), actor)).map(row => row.id), ["kp-linked"]);
+    assert.deepEqual(list.rows, []); assert.equal(list.total, 0);
+    for (const candidate of candidates) assert.equal(await productQueries.getProductFor(actor.id, roles, String(candidate.id)), null);
+    assert.deepEqual(await productQueries.listProductOptions(String(project.id), actor), []);
     const card = await projectQueries.getProjectFor(actor.id, roles, String(project.id)); assert.ok(card);
-    assert.deepEqual(card.products.map(row => row.id), ["kp-linked"]);
-    assert.equal(card.products[0].canAccessDraft, true);
-    assert.deepEqual(card.tasks.map(row => row.id), ["task-kp-linked"]);
-    assert.deepEqual(new Set(card.files.map(row => row.id)), new Set(["file-kp-linked-true", "file-kp-linked-false"]));
+    assert.deepEqual(card.products, []);
+    assert.deepEqual(card.tasks, []);
+    assert.deepEqual(card.files, []);
   }
 });
 
-test("upload preflight rejects a known unrelated sibling and task before storage writes", async () => {
-  assert.equal((await resolveUploadContext(db, manager, { projectId: String(project.id), productId: "kp-linked", taskId: null }))?.productId, "kp-linked");
-  assert.equal((await resolveUploadContext(db, manager, { projectId: String(project.id), productId: null, taskId: "task-kp-linked" }))?.productId, "kp-linked");
-  for (const candidate of candidates.slice(1)) {
+test("Проверка загрузки закрывает и изделие КП, и привязанную задачу", async () => {
+  for (const candidate of candidates) {
     assert.equal(await resolveUploadContext(db, manager, { projectId: String(project.id), productId: String(candidate.id), taskId: null }), null);
     assert.equal(await resolveUploadContext(db, manager, { projectId: String(project.id), productId: null, taskId: `task-${candidate.id}` }), null);
   }
@@ -76,8 +69,7 @@ test("manager notification content is checked per entity even inside a visible p
     { type: "product.statusChanged", title: "Чужой черновик", body: "Приватно", link: "/products/crm-only" },
     { type: "task.assigned", title: "Черновая задача", body: "Приватно", link: "/tasks/task-crm-only" },
   ], db);
-  assert.equal(result[0].body, "Доступно");
-  for (const item of result.slice(1)) { assert.equal(item.body, null); assert.equal(item.link, "/my"); }
+  for (const item of result) { assert.equal(item.body, null); assert.equal(item.link, "/my"); }
 });
 
 test("stable ID takes precedence over a colliding number alias and never falls through an inaccessible ID", async () => {

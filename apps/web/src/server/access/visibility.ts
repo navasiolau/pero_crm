@@ -265,16 +265,7 @@ export function clientVisibilityWhere(actor: VisibilityActor): Prisma.ClientWher
 
 /** Дополнительное ограничение, не заменяющее обычные grants или soft-delete. */
 export function productDraftVisibilityWhere(actor: VisibilityActor): Prisma.ProductWhereInput {
-  if (canViewProductDrafts(actor.roles)) return {};
-  if (!hasRole(actor.roles, "MANAGER")) return { status: { not: "DRAFT" } };
-  // Same-project связь защищена ограничениями ProposalItem в БД; grant даёт
-  // только сама действующая позиция КП, не остальные черновики её проекта.
-  return { OR: [{ status: { not: "DRAFT" } }, {
-    deletedAt: null, project: liveProjectWhere,
-    proposalItem: { is: { deletedAt: null, proposal: {
-      deletedAt: null, projectId: { not: null }, project: liveProjectWhere,
-    } } },
-  }] };
+  return canViewProductDrafts(actor.roles) ? {} : { status: { not: "DRAFT" } };
 }
 
 function draftChildVisibilityWhere(actor: VisibilityActor) {
