@@ -24,7 +24,7 @@ export function ProductsFilterBar({ actorRoles, projectOptions, clientOptions, e
         {
           queryKey: "status", label: "Статус", allLabel: "Все статусы",
           searchPlaceholder: "Поиск статуса…", width: "w-44",
-          options: visibleProductStatuses(actorRoles ?? [], actorRoles?.includes("MANAGER")).map((item) => ({ value: item.id, label: item.label })),
+          options: visibleProductStatuses(actorRoles ?? []).map((item) => ({ value: item.id, label: item.label })),
         },
         {
           queryKey: "project", label: "Проект", allLabel: "Все проекты",

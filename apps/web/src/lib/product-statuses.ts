@@ -27,14 +27,14 @@ export const PRODUCT_STATUSES: {
 ];
 
 /** Один порядок колонок, фильтров и селектов с учётом приватности черновиков. */
-export function visibleProductStatuses(roles: readonly Role[], canAccessDraft = false) {
+export function visibleProductStatuses(roles: readonly Role[]) {
   const full = MANAGER_ROLES.some(role => roles.includes(role)) || roles.includes("PROCUREMENT");
   const statuses = new Set(fieldProductReadStatuses(roles));
   if (roles.includes("ENGINEER")) {
     for (const status of ENGINEER_PRODUCT_STATUSES) statuses.add(status);
   }
   return PRODUCT_STATUSES.filter(status =>
-    (full || statuses.has(status.id)) && (status.id !== "DRAFT" || canViewProductDrafts(roles) || (roles.includes("MANAGER") && canAccessDraft)),
+    (full || statuses.has(status.id)) && (status.id !== "DRAFT" || canViewProductDrafts(roles)),
   );
 }
 

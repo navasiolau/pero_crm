@@ -10,7 +10,6 @@ import { taskDetailsIncludeFor,taskWorkspaceWhere } from "@/server/tasks/queries
 import { canManagePiecework, ordinaryPieceworkBinding } from "@/lib/piecework-policy";
 import { productSketchProjection } from "./sketch-projection";
 import { canAccessProductDraft } from "@/lib/product-drafts";
-import { productDraftAccessRelations } from "@/server/access/product-draft-context";
 
 // ── Список изделий (/products): серверные фильтры/сортировка/пагинация ──
 // Состояние — в URL (?q=&status=&project=&client=&active=0&sort=&dir=&page=).
@@ -157,7 +156,6 @@ async function fetchProductRows(
   const rows = await prisma.product.findMany({
     where,
     include: {
-      proposalItem: productDraftAccessRelations.proposalItem,
       engineer: { select: { id: true, name: true } },
       mounter: { select: { id: true, name: true } },
       assembler: { select: { id: true, name: true } },
@@ -272,7 +270,6 @@ export async function getProductFor(
       AND: [productVisibilityWhere(actor), exact ? { id: exact.id } : { number: key }],
     },
     include: {
-      proposalItem: productDraftAccessRelations.proposalItem,
       project: {
         select: {
           id: true,

@@ -1,3 +1,4 @@
+import { canViewProductDrafts } from "@/lib/product-drafts";
 import {liveProjectWhere,liveProductWhere} from "@/server/access/live-entities";
 import {activePaymentWhere} from '@/server/payments/active-records';
 import { projectTotal as calculateProjectTotal } from "@/lib/product-quantity";
@@ -40,7 +41,7 @@ export async function GET(
         select: { name: true, lastName: true, middleName: true, phone: true },
       },
       manager: { select: { name: true } },
-      products: { where:liveProductWhere, select: { expectedPrice: true, quantity: true } },
+      products: { where:liveProductWhere, select: { status: true, expectedPrice: true, quantity: true } },
     },
   });
   if (!project) {
@@ -78,7 +79,7 @@ export async function GET(
       client: displayClientName(project.client),
       clientPhone: project.client.phone,
       managerName: project.manager?.name ?? null,
-      productsCount: project.products.length,
+      productsCount: project.products.filter(row => row.status !== "DRAFT" || canViewProductDrafts(actor.roles)).length,
       totalExpected,
     },
     finance,

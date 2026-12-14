@@ -17,10 +17,10 @@ function linked(): ProductDraftAccessContext {
 }
 const manager = { id: "manager", roles: ["MANAGER"] as Role[] };
 
-test("MANAGER grant is one live linked proposal item, never its draft siblings", () => {
+test("MANAGER не получает доступ к черновикам даже через действующую позицию КП", () => {
   for (const roles of [["MANAGER"], ["MANAGER", "ENGINEER"], ["MANAGER", "ACCOUNTANT"], ["MANAGER", "WORKER"]] as Role[][]) {
     assert.equal(canViewProductDrafts(roles), false);
-    assert.equal(canAccessProductDraft(roles, linked()), true);
+    assert.equal(canAccessProductDraft(roles, linked()), false);
     assert.equal(canAccessProductDraft(roles), false);
     assert.equal(canAccessProductDraft(roles, { ...linked(), proposalItem: null }), false);
   }
@@ -35,7 +35,7 @@ test("MANAGER grant is one live linked proposal item, never its draft siblings",
 test("incomplete, deleted and cross-project bindings fail closed while the legacy flag has no grant", () => {
   const product = linked(), item = product.proposalItem!, proposal = item.proposal;
   Object.assign(proposal, { isArchive: true });
-  assert.equal(canAccessProductDraft(manager.roles, product), true);
+  assert.equal(canAccessProductDraft(manager.roles, product), false);
   const invalid: ProductDraftAccessContext[] = [
     { ...product, deletedAt: new Date(0) }, { ...product, project: { id: "project", deletedAt: new Date(0) } },
     { ...product, proposalItem: { ...item, deletedAt: new Date(0) } },
@@ -55,7 +55,7 @@ test("same relational predicate protects products, search, children and direct f
     { ...good, proposalItem: { ...good.proposalItem!, proposal: { ...good.proposalItem!.proposal, deletedAt: new Date(0) } } },
   ];
   for (const product of [good, ...invalid]) {
-    const allowed = product === good;
+    const allowed = false;
     assert.equal(matches(product, productVisibilityWhere(manager) as FixtureRow), allowed);
     assert.equal(matches(product, productEditWhere(manager) as FixtureRow), allowed);
     const child = { id: "child", project: product.project, productId: product.id, product };
@@ -64,16 +64,16 @@ test("same relational predicate protects products, search, children and direct f
     assert.equal(matches({ ...child, taskId: null, task: null }, fileVisibilityWhere(manager) as FixtureRow), allowed);
   }
   Object.assign(good.proposalItem!.proposal, { isArchive: true });
-  assert.equal(matches(good, productVisibilityWhere(manager) as FixtureRow), true);
+  assert.equal(matches(good, productVisibilityWhere(manager) as FixtureRow), false);
   const validChild = { id: "child", project: good.project, productId: good.id, product: good };
   assert.equal(matches({ ...validChild, taskId: "foreign-task", task: { ...validChild, productId: sibling.id, product: sibling } }, fileVisibilityWhere(manager) as FixtureRow), false);
-  assert.equal(matches({ ...validChild, productId: null, product: null, taskId: "linked-task", task: validChild }, fileVisibilityWhere(manager) as FixtureRow), true);
+  assert.equal(matches({ ...validChild, productId: null, product: null, taskId: "linked-task", task: validChild }, fileVisibilityWhere(manager) as FixtureRow), false);
 });
 
 test("technical edits, covers and ordinary works use per-product draft context", () => {
   const product = { ...linked(), id: "linked", status: "DRAFT" as const, engineerId: null, sketchFileId: null, projectId: "project" };
   for (const candidate of [product, { ...product, proposalItem: null }]) {
-    const allowed = candidate === product;
+    const allowed = false;
     assert.equal(canEditProductTechnicalBlock(manager, candidate), allowed);
     assert.equal(canSetProductCover(manager, candidate), allowed);
     assert.equal(canAddProductWork(manager.roles, candidate.status, candidate), allowed);
@@ -81,13 +81,19 @@ test("technical edits, covers and ordinary works use per-product draft context",
   }
 });
 
-test("safe UI grant exposes linked drafts while pre-contract transition lock remains", () => {
-  assert.equal(visibleProductStatuses(manager.roles).some(status => status.id === "DRAFT"), false);
-  assert.equal(visibleProductStatuses(manager.roles, true).some(status => status.id === "DRAFT"), true);
-  assert.equal(visibleProductStatuses(["ENGINEER"], true).some(status => status.id === "DRAFT"), false);
-  const product = { status: "DRAFT" as const, engineerId: null, canAccessDraft: true };
-  for (const projectStage of ["LEAD"] as const)
-    assert.deepEqual(currentProductStatusTargets(manager.roles, { ...product, projectStage }), []);
-  assert.ok(currentProductStatusTargets(manager.roles, { ...product, projectStage: "CONTRACT" }).includes("PREPARATION"));
-  assert.deepEqual(currentProductStatusTargets(manager.roles, { ...product, canAccessDraft: false, projectStage: "CONTRACT" }), []);
+test("Связь с КП и устаревший флаг не открывают статус и переходы менеджеру", () => {
+  for (const roles of [manager.roles, ["ENGINEER"], ["MANAGER", "ENGINEER"]] as Role[][]) {
+    assert.equal(visibleProductStatuses(roles).some(status => status.id === "DRAFT"), false);
+    for (const projectStage of ["LEAD", "CONTRACT"] as const) {
+      assert.deepEqual(currentProductStatusTargets(roles, {status:"DRAFT", engineerId:null, canAccessDraft:true, projectStage}), []);
+    }
+  }
+});
+
+test("Старые фильтры скрывают DRAFT и сохраняют другие оси", async () => {
+  const { withoutDraftStatus } = await import("../src/lib/list-state");
+  assert.equal(withoutDraftStatus("view=table&status=DRAFT&page=2"), "view=table");
+  const mixed = new URLSearchParams(withoutDraftStatus('view=kanban&status=["DRAFT","DESIGN"]&client=c'));
+  assert.equal(mixed.get("status"), '["DESIGN"]');
+  assert.equal(mixed.get("client"), "c");
 });

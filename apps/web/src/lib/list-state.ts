@@ -126,3 +126,15 @@ export function decodeListPreference(section: ListSection, value: string | null)
     return null;
   }
 }
+
+/** Удалить приватный статус из старой ссылки, сохранив остальные оси и явный выбор всех. */
+export function withoutDraftStatus(query: string) {
+  const params = new URLSearchParams(query);
+  const statuses = parseListFilterValue(params.get("status") ?? undefined);
+  if (!statuses?.includes("DRAFT")) return query;
+  const visible = encodeListFilterValue(statuses.filter(status => status !== "DRAFT"));
+  if (visible) params.set("status", visible);
+  else params.delete("status");
+  params.delete("page");
+  return params.toString();
+}

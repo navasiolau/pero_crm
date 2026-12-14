@@ -938,7 +938,7 @@ test("kp181/draft-per-item-native-relations-readers-and-revocation", async () =>
   const selected = await tx.product.findUniqueOrThrow({ where: { id: c.product.id }, include: productDraftAccessRelations });
   for (const roles of [["MANAGER"], ["MANAGER", "ENGINEER"], ["MANAGER", "WORKER"], ["MANAGER", "ACCOUNTANT"],
     ["ENGINEER"], ["ACCOUNTANT"], ["PROCUREMENT"], ["WORKER"], ["MOUNTER"], ["ADMIN"], ["DIRECTOR"]] as Role[][]) {
-    const actor = { ...c.engineer, roles }, allowed = roles.some(role => ["ADMIN", "DIRECTOR", "MANAGER"].includes(role));
+    const actor = { ...c.engineer, roles }, allowed = roles.some(role => ["ADMIN", "DIRECTOR"].includes(role));
     assert.equal(visibility.canEditProductTechnicalBlock(actor, selected), allowed);
     assert.deepEqual(await Promise.all([
       tx.product.count({ where: { id: c.product.id, AND: [visibility.productVisibilityWhere(actor)] } }),
@@ -948,14 +948,14 @@ test("kp181/draft-per-item-native-relations-readers-and-revocation", async () =>
     ]), [allowed ? 1 : 0, allowed ? 1 : 0, allowed ? 1 : 0, allowed ? 2 : 0]);
     if (!roles.includes("MANAGER")) continue;
     await run(actor, tx, async () => {
-      assert.equal((await productQueries.getProductFor(actor.id, roles, c.product.id))?.canAccessDraft, true);
+      assert.equal(await productQueries.getProductFor(actor.id, roles, c.product.id), null);
       assert.equal(await productQueries.getProductFor(actor.id, roles, sibling.id), null);
       const list = await productQueries.listProducts(actor.id, roles, { activeOnly: false, projectId: c.project.id, statuses: ["DRAFT"], q: "Проверка169" });
-      assert.deepEqual(list.rows.map(row => row.id), [c.product.id]); assert.equal(list.total, 1);
+      assert.deepEqual(list.rows.map(row => row.id), []); assert.equal(list.total, 0);
       const project = await projectQueries.getProjectFor(actor.id, roles, c.project.id); assert.ok(project);
-      assert.deepEqual(project.products.map(row => row.id), [c.product.id]);
+      assert.deepEqual(project.products.map(row => row.id), []);
       const summary = (await projectQueries.listProjects(actor.id, roles, { activeOnly: false })).rows.find(row => row.id === c.project.id)!;
-      assert.equal(summary._count.products, 1); assert.equal(summary.totalPrice, 1100, "project finance still includes the hidden sibling");
+      assert.equal(summary._count.products, 0); assert.equal(summary.totalPrice, 1100, "project finance still includes the hidden sibling");
     });
   }
   assert.equal((await statuses.changeProductStatusTransaction(tx, c.manager, c.product.id, "PREPARATION")).ok, false);
@@ -965,7 +965,7 @@ test("kp181/draft-per-item-native-relations-readers-and-revocation", async () =>
     [() => tx.commercialProposal.update({ where: { id: proposal.id }, data: { deletedAt: new Date(0) } }), () => tx.commercialProposal.update({ where: { id: proposal.id }, data: { deletedAt: null } })],
     [() => tx.project.update({ where: { id: c.project.id }, data: { deletedAt: new Date(0) } }), () => tx.project.update({ where: { id: c.project.id }, data: { deletedAt: null } })],
   ]) {
-    await revoke(); assert.equal(await managerCount(), 0); await restore(); assert.equal(await managerCount(), 1);
+    await revoke(); assert.equal(await managerCount(), 0); await restore(); assert.equal(await managerCount(), 0);
   }
   // Межтабличное равенство для реляционного grant обязана защищать сама БД.
   await rejectedSql(tx, () => tx.product.update({ where: { id: c.product.id }, data: { projectId: otherProject.id } }));
