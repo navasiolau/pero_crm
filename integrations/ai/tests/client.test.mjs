@@ -324,3 +324,23 @@ test('image upload uses original bytes, operation/revision and private endpoint'
     assert.equal(result.token, 'kp-media:media'); assert.equal(result.originalSha256.length, 64);
   } finally { await removeOwnTemp(dir); }
 });
+
+test('Агент проверяет термины до записи и не трогает старые поля из GET', async () => {
+  const calls = [];
+  const original = { id: 'item', products: [{ title: 'Каркас', outer: 'ЛДСП' }] };
+  const api = client(async (_url, init) => {
+    calls.push(init.method);
+    if (init.method === 'GET') return reply({ revision: 3, state: { items: [original] } });
+    return reply({ revision: 4 });
+  });
+  const write = (item) => api.save({ id: 'document', state: { items: [item] }, expectedRevision: 3, operationId: op });
+  await assert.rejects(api.save({state: {items:[{}, {note:'КАРКАС из ЛДСП'}]}, operationId:op}),
+    error => error.code==='KP_INVALID_TERMINOLOGY' && error.message.includes('Позиция 2') && error.message.includes('.note'));
+  assert.deepEqual(calls, []);
+  await write({ ...original, price: 250 });
+  await assert.rejects(write({ ...original, description: 'Цвет каркаса — белый' }), {code:'KP_INVALID_TERMINOLOGY'});
+  assert.deepEqual(calls, ['GET','PUT','GET']);
+  await api.save({state:{items:[]},operationId:op});
+  await api.save({state:{items:[{name:'Пуф'}]},operationId:op});
+  assert.deepEqual(calls.slice(-2), ['POST','POST']);
+});

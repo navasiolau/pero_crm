@@ -1,3 +1,4 @@
+import { checkAgentTerminology } from "./api-terminology";
 import { writeChangeLogInTransaction } from "@/server/changelog/writer";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { createHash } from "node:crypto";
@@ -149,13 +150,14 @@ export async function saveApiDocument(context: KpApiContext, input: Record<strin
   return runApiCommand({ context, scope: "kp:write", kind: create ? "document.create" : "document.save", operationId, input, transaction: withMutationTransaction,
     prepare: async () => {
       await context.authorize("kp:write");
+      const existing = create ? undefined : await loadApiDocument(prisma, String(input.proposalId));
+      if (existing && (existing.revision !== input.expectedRevision || existing.project?.stage !== "LEAD"))
+        return apiFailure("KP_REVISION_CHANGED", 409, "КП изменено или уже недоступно для редактирования — обновите редактор");
+      checkAgentTerminology(context.binding, input.state, existing?.state);
       let index = 0;
       let state = normalizeProposalState(input.state, () => `kpi_${apiDigest({ actor: context.actor.id, operationId, index: index++ })}`);
       const order = proposalObject(state.order);
       if (create && !order.date) { const date = moscowDate(); state = { ...state, order: { ...order, date: `${date.slice(8)}.${date.slice(5, 7)}.${date.slice(0, 4)}` } }; }
-      const existing = create ? undefined : await loadApiDocument(prisma, String(input.proposalId));
-      if (existing && (existing.revision !== input.expectedRevision || existing.project?.stage !== "LEAD"))
-        return apiFailure("KP_REVISION_CHANGED", 409, "КП изменено или уже недоступно для редактирования — обновите редактор");
       if (existing) assertCurrentProposalEditor(existing.state, state);
       if (create && state.items.some(item => item.image || item.image2)) return apiFailure("KP_CREATE_MEDIA_SEQUENCE", 400, "Сначала создайте КП, затем загрузите изображения и сохраните их ссылки");
       const rate = await chooseRate(context, state, input, existing);

@@ -20,6 +20,7 @@ RUN --mount=type=cache,id=pero-web-pnpm11-musl,target=/pnpm-store,sharing=locked
     pnpm install --frozen-lockfile --filter @pero/web... --store-dir /pnpm-store --package-import-method=copy
 COPY packages packages
 COPY apps/web apps/web
+COPY integrations/ai/mcp/terminology.mjs integrations/ai/mcp/terminology.mjs
 # Значения-заглушки: нужны только на время сборки (prerender), в образ не попадают
 ENV DATABASE_URL="postgresql://dummy:dummy@localhost:5432/dummy" \
     AUTH_SECRET="build-time-dummy" \

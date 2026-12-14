@@ -23,7 +23,7 @@ const record = { type: "object", additionalProperties: true };
 const nullableString = { type: ["string", "null"] };
 const state = { ...record, required: ["items"], properties: { items: { type: "array", items: {
   ...record, properties: { specifications: { type: "array", items: ref("KpFurnitureSection"),
-    description: "Отсутствие означает legacy-формат, пустой массив очищает характеристики. При сохранении действующих канонических позиций передавайте массив и сохраняйте исходные products без изменений." } },
+    description: "Раздел «Корпус» необязателен. Ошибка терминологии в новых текстах изделия возвращает HTTP 400 KP_INVALID_TERMINOLOGY с номером позиции и путём. Отсутствие означает legacy-формат, пустой массив очищает характеристики. При сохранении действующих канонических позиций передавайте массив и сохраняйте исходные products без изменений." } },
 } } } };
 const sectionObject = { type: "object", additionalProperties: false, required: ["id", "type", "group", "label", "value"] };
 const standardTypes = FurnitureSpecifications.CATALOG.map(section => section.type);
