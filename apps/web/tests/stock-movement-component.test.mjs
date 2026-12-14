@@ -15,6 +15,7 @@ const bundle=build({stdin:{contents:`
  import React from 'react';import {createRoot} from 'react-dom/client';
  import {MaterialsTab} from '@/app/(app)/projects/[id]/materials-tab';
  import {OrganizationPaymentsView} from '@/components/organization-payments-view';
+ import {ProductFinance} from '@/app/(app)/products/[id]/product-finance';
  import {ProjectCostSummary} from '@/components/project-cost-summary';
  import {ProjectExpenseLedger} from '@/components/project-expense-ledger';
  const material={id:'m',name:'Петля',sku:null,unit:'шт',purchasePrice:20,stock:5};
@@ -23,6 +24,7 @@ const bundle=build({stdin:{contents:`
   const [sources,setSources]=React.useState(window.__legacy?[]:[{id:'issue',materialId:'m',materialName:'Петля',unit:'шт',createdAt:'2026-10-08T00:00:00Z',quantity:3,unitPrice:'20.000000001'}]);
   window.__removeSources=()=>setSources([]);
   if(window.__ledger==='organization')return <OrganizationPaymentsView direction="EXPENSE" rows={window.__payments} cashAccounts={[{id:'cash',name:'Основная касса',currency:'BYN'}]} expenseArticles={[{id:'article',name:'Материалы'}]} projects={[]} stockMaterials={[material]}/>;
+  if(window.__ledger==='product')return <ProductFinance data={window.__costs}/>;
   if(window.__ledger==='detail')return <div className="space-y-5"><ProjectCostSummary report={window.__report}/><ProjectExpenseLedger rows={window.__expenseRows} products={window.__report.lines} breakdown={window.__breakdown}/></div>;
   if(window.__ledger==='project')return <ProjectExpenseLedger rows={window.__expenseRows} breakdown={window.__breakdown} onDelete={payment=>window.__deletedPayment=payment.id}/>;
   return <MaterialsTab productId="p" lines={window.__legacy?[legacy]:[]} movements={[]} options={[]} issueOptions={[material]} returnSources={sources} warehouseReady={true} materialsTotalByn={60} canManage={false} canIssueReturn={true} showMoney={true}/>;
@@ -244,5 +246,32 @@ test('Сводка и журнал проекта на двух экранах, 
   await dialog.waitFor({state:'hidden'});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if(process.env.PERO_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.PERO_QA_SCREENSHOTS,'project-mobile.png'),fullPage:true});
+ }finally{await context.close();}
+});
+
+test('Подробности финансов изделия на мобильном и широком экране',async()=>{
+ const context=await browser.newContext();
+ try{
+  const page=await context.newPage();page.setDefaultTimeout(5000);
+  await page.setContent('<style>'+await css+' body{font-family:Arial,sans-serif}</style><main id="root" class="p-4"></main>');
+  await page.evaluate(()=>{
+   const product={id:'a',number:'205.1'};
+   const article={key:'labor:ASSEMBLY',label:'Сборка'};
+   const row={article,source:'PERCENTAGE',date:'2026-12-01T10:00:00Z',id:'s',sourceId:'s',bynAmount:120,
+    labor:{kind:'ASSEMBLY',product,title:'Сборка',recipients:[{name:'Сборщик',bynAmount:120}],quantity:'2',rate:'6',unitPrice:'1000',basis:'2000',currency:'BYN'}};
+   window.__ledger='product';
+   window.__costs={quantity:2,price:2000,actual:120,balance:1880,articles:[{...article,amount:120}],rows:[row]};
+  });
+  await page.addScriptTag({content:(await bundle).outputFiles[0].text});
+  await page.locator('#finance').waitFor();
+  for(const width of [1366,390]){
+   await page.setViewportSize({width,height:820});
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   assert.match(await page.locator('#finance').innerText(),/1\s?880/);
+   if(process.env.PERO_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.PERO_QA_SCREENSHOTS,'product-'+width+'.png'),fullPage:true});
+  }
+  await page.getByRole('article').click();
+  assert.match(await page.getByRole('dialog').innerText(),/6%/);
+  assert.equal(await page.getByRole('button',{name:'Удалить расход'}).count(),0);
  }finally{await context.close();}
 });
