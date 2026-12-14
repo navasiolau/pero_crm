@@ -1,7 +1,5 @@
 "use client";
-import { ImageOff } from "lucide-react";
-import { ProductHeroImage } from "@/components/product-hero-image";
-import { getProductSketchPreviewSource } from "@/lib/product-hero";
+import { TableThumbnail } from "@/components/table-thumbnail";
 import { CardNumber } from "@/components/card-number";
 
 import Link from "next/link";
@@ -17,17 +15,6 @@ import { productStatusLabels, productStatusStyles } from "@/lib/product-statuses
 import { cn } from "@/lib/utils";
 
 import type { ProductRow } from "./products-view";
-
-function ProductThumbnail({ row, href }: { row: ProductRow; href: string }) {
-  const sketch = row.sketchFile;
-  return <Link href={href} aria-label={`Открыть изделие ${row.number}`}
-    onClick={event => event.stopPropagation()}
-    className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/50 ring-1 ring-border/60">
-    {sketch && getProductSketchPreviewSource(sketch)
-      ? <ProductHeroImage sketch={sketch} alt={row.title} className="h-full w-full object-contain p-0" errorDisplay="icon" />
-      : <ImageOff className="size-4 text-muted-foreground" aria-label="Нет эскиза" />}
-  </Link>;
-}
 
 // Табличный вид изделий (§15): сортировка/пагинация — серверные
 // (события → URL), поиск — в фильтр-баре над таблицей.
@@ -48,6 +35,10 @@ export function ProductsTable({
   const { get, set, query } = useListParams();
   const productHref = (id: string) => productDetailHref(id, globalProductsHref(query));
 
+  const thumbnail = (row: ProductRow) => (
+    <TableThumbnail entity="product" number={row.number} title={row.title} href={productHref(row.id)} file={row.sketchFile} />
+  );
+
   const columns: DataColumn<ProductRow>[] = [
     {
       id: "number",
@@ -59,7 +50,7 @@ export function ProductsTable({
       id: "image",
       header: "Изображение",
       className: "w-20 py-1.5",
-      cell: row => <ProductThumbnail row={row} href={productHref(row.id)} />,
+      cell: thumbnail,
     },
     {
       id: "project",
@@ -140,7 +131,7 @@ export function ProductsTable({
       renderMobileCard={(row) => (
         <div className="flex flex-col items-start gap-3 text-sm">
           <div className="flex w-full min-w-0 items-center gap-3">
-            <ProductThumbnail row={row} href={productHref(row.id)} />
+            {thumbnail(row)}
             <div className="min-w-0 flex-1">
               <Link href={productHref(row.id)} className="block break-words font-medium underline-offset-2 hover:underline">
                 <span className="block text-xs text-muted-foreground">Изделие <CardNumber>{row.number}</CardNumber></span>
