@@ -31,6 +31,8 @@ import { ProductInlineTitle, ProductInlineContacts, ProductInlineDetails } from 
 import { ProductCoverClient } from "./product-sketch";
 import { SinglePercentageRow } from "./product-percentage-panel";
 import { getProductPercentageView } from "@/server/product-percentage-pay/queries";
+import { ProductFinance } from "./product-finance";
+import { getProductCosts } from "@/server/finance/product-costs";
 import { ProductSinglePage } from "./product-overview";
 import { EntityJournal } from "@/components/journal/entity-journal";
 
@@ -70,7 +72,7 @@ export default async function ProductPage({
   const showJournal = hasAnyRole(role, ADMIN_ROLES);
 
 
-  const [clients, workers, engineers, priceItems, materialsData, materialOptions, percentageView] =
+  const [clients, workers, engineers, priceItems, materialsData, materialOptions, percentageView, finances] =
     await Promise.all([
       canManage ? listClients(actor) : Promise.resolve([]),
       listWorkers(),
@@ -79,6 +81,7 @@ export default async function ProductPage({
       showMaterials ? getProductCardMaterials(product.id, actor) : Promise.resolve(null),
       showMaterials && (canManage||canIssueReturn) ? listProductMaterialOptions(session.user) : Promise.resolve({plan:[],issue:[]}),
       getProductPercentageView({ id: session.user.id, roles: role }, product.id),
+      hasAnyRole(role, ADMIN_ROLES) ? getProductCosts(session.user, product.id, prisma) : null,
     ]);
 
   const fileRows = await ordinaryFileListView(prisma, actor, product.files);
@@ -91,6 +94,7 @@ export default async function ProductPage({
       title: product.title, kind: product.kind, quantity: product.quantity, expectedPrice: showAmount ? product.expectedPrice?.toString() ?? null : null, engineerId: product.engineerId, description: product.description, "project.clientId": product.project.client.id,
     }}>
       <ProductSinglePage
+        finance={finances ? <ProductFinance data={finances} /> : null}
         journal={showJournal ? <EntityJournal scope={{ kind: "product", id: product.id }} whenVisible/> : null}
         overview={<ProductCoverClient
           productId={product.id} projectId={product.project.id}

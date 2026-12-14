@@ -14,9 +14,9 @@ const stockExpenseSelect = {
 } satisfies Prisma.StockMovementSelect;
 export type ProjectStockExpenseRecord = Prisma.StockMovementGetPayload<{ select: typeof stockExpenseSelect }>;
 
-export async function loadProjectStockExpenses(actor: FinanceWorkspaceActor, projectId: string, db: Pick<PrismaClient, "stockMovement">) {
+export async function loadProjectStockExpenses(actor: FinanceWorkspaceActor, projectId: string, db: Pick<PrismaClient, "stockMovement">, productId?: string) {
   requireFinanceWorkspaceActor(actor);
-  return db.stockMovement.findMany({ where: { ...activeStockMovementWhere, product: { projectId }, type: { in: ["EXPENSE", "RETURN"] } }, select: { ...stockExpenseSelect, product: { ...stockExpenseSelect.product, where: productDraftVisibilityWhere(actor) } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
+  return db.stockMovement.findMany({ where: { ...activeStockMovementWhere, ...(productId ? { productId } : {}), product: { projectId }, type: { in: ["EXPENSE", "RETURN"] } }, select: { ...stockExpenseSelect, product: { ...stockExpenseSelect.product, where: productDraftVisibilityWhere(actor) } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] });
 }
 export function projectExpenseRows(payments: readonly PaymentRecord[], movements: readonly ProjectStockExpenseRecord[], people: ReadonlyMap<string, string>): ProjectExpenseRow[] {
   const rows: ProjectExpenseRow[] = payments.filter(row => row.direction === "EXPENSE").map(row => {

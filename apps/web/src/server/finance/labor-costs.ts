@@ -28,12 +28,16 @@ export function detailedCostsAllowed(actor?: FinanceWorkspaceActor) {
 }
 
 /** Денежное обязательство берём из единственного снимка, а привязку проверяем в проекте. */
-export async function readLaborCosts(db: Reader, projectId: string, works: WorkRef[], actor?: FinanceWorkspaceActor) {
+export async function readLaborCosts(db: Reader, projectId: string, works: WorkRef[], actor?: FinanceWorkspaceActor, productId?: string) {
   const detailed = detailedCostsAllowed(actor);
   const workIndex = new Map(works.map(work => [work.id, work]));
   const [entries, settlements, completions] = await Promise.all([
     db.payrollEntry.findMany({
       where: {
+        ...(productId ? { AND: [{ OR: [
+          { productId }, { task: { productId } }, { workId: { in: [...workIndex.keys()] } },
+          { task: { workId: { in: [...workIndex.keys()] } } },
+        ] }] } : {}),
         scheme: { not: "PERCENT_TURNOVER" },
         settlementShareId: null, percentageCompletionShareId: null, percentageAdjustmentId: null,
         OR: [{ projectId }, { projectId: null, OR: [
@@ -52,7 +56,7 @@ export async function readLaborCosts(db: Reader, projectId: string, works: WorkR
       },
     }),
     db.productStageSettlement.findMany({
-      where: { projectId },
+      where: { projectId, productId },
       select: {
         bynAmount: true, id: detailed, closedAt: detailed, ratePercentSnapshot: detailed,
         priceSnapshot: detailed, productCurrency: detailed, product: detailed && { select: productSelect },
@@ -61,7 +65,7 @@ export async function readLaborCosts(db: Reader, projectId: string, works: WorkR
       },
     }),
     db.productPercentageCompletion.findMany({
-      where: { product: { projectId }, state: "SETTLED" },
+      where: { productId, product: { projectId }, state: "SETTLED" },
       select: {
         bynAmount: true, id: detailed, kind: detailed, completedAt: detailed, settledAt: detailed,
         ratePercentSnapshot: detailed, quantitySnapshot: detailed, priceSnapshot: detailed,
