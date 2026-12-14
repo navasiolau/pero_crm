@@ -9,9 +9,10 @@ const { build } = createRequire(require.resolve("tsx/package.json"))("esbuild");
 const { chromium } = require("@playwright/test");
 const postcss = createRequire(require.resolve("@tailwindcss/postcss"))("postcss");
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-test("Таблица изделий показывает защищённый эскиз, номер проекта и статус на обеих ширинах", async () => {
+test("Миниатюры в таблицах изделий и проектов на компьютере и телефоне", async () => {
   const bundle = await build({ stdin: { contents: `
     import React from "react";import {createRoot} from "react-dom/client";
+    import { ProjectsTable } from "@/app/(app)/projects/projects-table";
     import { ProductsTable } from "@/app/(app)/products/products-table";
     const rows=["Шкаф в прихожей","Тумба под раковину","Комод"].map((title,i)=>({
       id:"p"+i,title,number:"205."+(i+1),status:"DESIGN",projectId:"order",projectNumber:"205",projectTitle:"Скрытое название",
@@ -20,6 +21,14 @@ test("Таблица изделий показывает защищённый э
     }));
     const root=createRoot(document.querySelector("main"));
     window.draw=showAmount=>root.render(<ProductsTable products={rows} total={3} page={1} pageSize={10} showAmount={showAmount}/>);
+    const projects=rows.map((row,i)=>({
+      id:"order-"+i,number:String(205+i),title:["Кухня в загородном доме","Мебель для гостиной","Детская комната"][i],
+      stage:"IN_WORK",stageChangedAt:new Date().toISOString(),clientName:"Заказчик",managerName:"Менеджер",
+      productsCount:3,totalPrice:"6000",currency:"BYN",hasMaterialShortage:i===1,
+      coverFile:i===1?null:{id:i?"missing-cover":"cover",fileName:"cover.jpg",mimeType:"image/jpeg",hasThumb:true}
+    }));
+    window.drawProjects=showAmount=>root.render(<ProjectsTable projects={projects} total={23} page={3}
+      pageSize={10} showAmount={showAmount} onOpen={id=>window.opened.push(id)}/>);
     window.draw(true);
   `,resolveDir:web,loader:"tsx"},bundle:true,write:false,platform:"browser",format:"iife",jsx:"automatic",
     tsconfig:path.join(web,"tsconfig.json"),define:{"process.env.NODE_ENV":'"production"'},
@@ -27,7 +36,7 @@ test("Таблица изделий показывает защищённый э
       const mods={
         "next/navigation":"export const useRouter=()=>({push:url=>window.opened.push(url)});",
         "next/link":"export default function Link(props){return <a {...props}/>}",
-        "@/lib/list-params":'export const useListParams=()=>({get:()=>"",set(){},query:"view=table"});',
+        "@/lib/list-params":'export const useListParams=()=>({get:()=>"",set(){},query:"view=table&page=3"});',
       };
       b.onResolve({filter:/^(next\/(link|navigation)|@\/lib\/list-params)$/},args=>({path:args.path,namespace:"mock"}));
       b.onLoad({filter:/.*/,namespace:"mock"},args=>({contents:mods[args.path],loader:"jsx",resolveDir:web}));
@@ -41,7 +50,7 @@ test("Таблица изделий показывает защищённый э
     await page.route("http://localhost:3199/**",route=>{
       const url=new URL(route.request().url());
       if(url.pathname==="/products")return route.fulfill({contentType:"text/html",body:'<style>'+css.css+' body{font-family:Arial,sans-serif}</style><main class="p-4"></main>'});
-      if(url.pathname==="/api/files/good" && url.search==="?preview=card")return route.fulfill({contentType:"image/svg+xml",
+      if(["/api/files/good","/api/files/cover"].includes(url.pathname) && url.search==="?preview=card")return route.fulfill({contentType:"image/svg+xml",
         body:'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect x="11" y="2" width="42" height="44" fill="#caa384"/><path d="M32 2v44M11 33h42M27 18v6M37 18v6" stroke="#674a32"/></svg>'});
       return route.fulfill({status:404});
     });
@@ -73,5 +82,39 @@ test("Таблица изделий показывает защищённый э
     await page.evaluate(()=>window.draw(false));
     await page.getByText("Цена за 1 шт.",{exact:true}).first().waitFor({state:"detached"});
     assert.equal(await page.getByText(/BYN/).count(),0);
+    await page.setViewportSize({width:1366,height:700});
+    await page.evaluate(()=>window.drawProjects(true));
+    await page.getByRole("columnheader",{name:"Сумма проекта"}).waitFor();
+    assert.deepEqual((await page.getByRole("columnheader").allTextContents()).map(s=>s.trim()),
+      ["Номер","Изображение","Название","Клиент","Статус","Изделий","Менеджер","Сумма проекта"]);
+    for(const width of [1366,390]){
+      await page.setViewportSize({width,height:800});
+      const photo=page.getByRole("link",{name:"Открыть проект 205",exact:true});
+      const img=photo.locator("img");
+      await img.waitFor();
+      await img.evaluate(el=>el.decode());
+      assert.equal(await img.getAttribute("src"),"/api/files/cover?preview=card");
+      assert.equal(await img.getAttribute("loading"),"lazy");
+      const box=await img.boundingBox();
+      assert.deepEqual([box.width,box.height],[64,48]);
+      const link=new URL(await photo.getAttribute("href"),page.url());
+      assert.equal(link.pathname,"/projects/order-0");
+      assert.equal(link.searchParams.get("returnTo"),"/projects?view=table&page=3");
+      await photo.click();
+      assert.deepEqual(await page.evaluate(()=>window.opened),[]);
+      const empty=page.getByRole("link",{name:"Открыть проект 206",exact:true});
+      assert.equal(await empty.locator("img").count(),0);
+      await empty.locator('[aria-label="Нет обложки"]').waitFor();
+      await page.getByRole("img",{name:"Обложка не загрузилась",exact:true}).waitFor();
+      assert.equal(await page.getByText("Нехватка материалов",{exact:true}).filter({visible:true}).count(),1);
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+      if(process.env.PERO_QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.PERO_QA_SCREENSHOTS,"projects-"+width+".png"),fullPage:true});
+    }
+    await page.evaluate(()=>window.drawProjects(false));
+    await page.getByText("Сумма проекта",{exact:true}).first().waitFor({state:"detached"});
+    assert.equal(await page.getByText(/BYN/).count(),0);
+    await page.setViewportSize({width:1366,height:700});
+    await page.getByRole("cell",{name:"Мебель для гостиной"}).click();
+    assert.deepEqual(await page.evaluate(()=>window.opened),["order-1"]);
   }finally{await browser.close();}
 });

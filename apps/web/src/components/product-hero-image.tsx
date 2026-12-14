@@ -14,6 +14,7 @@ export function ProductHeroImage({
   preview = "card",
   priority = false,
   errorDisplay = "message",
+  errorLabel = "Эскиз не загрузился",
 }: {
   sketch: SketchFilePreview;
   alt?: string;
@@ -21,6 +22,7 @@ export function ProductHeroImage({
   preview?: Exclude<ProductCoverPreviewKind, "original">;
   priority?: boolean;
   errorDisplay?: "message" | "icon";
+  errorLabel?: string;
 }) {
   const src = getProductSketchPreviewSource(sketch, preview);
   const imageRef = useRef<HTMLImageElement>(null);
@@ -39,12 +41,12 @@ export function ProductHeroImage({
     return (
       <div
         role="img"
-        aria-label="Эскиз не загрузился"
+        aria-label={errorLabel}
         className={cn("flex items-center justify-center bg-muted/60 p-4 text-sm text-muted-foreground", className)}
       >
         <ImageOff aria-hidden="true" className="size-6 shrink-0" />
         {errorDisplay === "icon" ? (
-          <span className="sr-only">Обложка не загрузилась</span>
+          <span className="sr-only">{errorLabel}</span>
         ) : (
           <span className="ml-2">Эскиз не удалось загрузить</span>
         )}

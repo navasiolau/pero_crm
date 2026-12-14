@@ -1,4 +1,5 @@
 "use client";
+import { TableThumbnail } from "@/components/table-thumbnail";
 import { CardNumber } from "@/components/card-number";
 
 import Link from "next/link";
@@ -11,7 +12,7 @@ import { projectDetailHref } from "@/lib/project-return-navigation";
 import { cn } from "@/lib/utils";
 import { daysOnStage, stageLabels, stageStyles } from "@/lib/stages";
 
-import { formatAmount } from "./kanban-board";
+import { formatAmount } from "@/lib/format";
 import type { ProjectCard } from "./projects-view";
 
 // Табличный вид проектов (§7): сортировка/пагинация — серверные
@@ -33,12 +34,22 @@ export function ProjectsTable({
 }) {
   const { get, set, query } = useListParams();
 
+  const thumbnail = (row: ProjectCard) => (
+    <TableThumbnail entity="project" number={row.number} title={row.title} href={projectDetailHref(row.id, query)} file={row.coverFile} />
+  );
+
   const columns: DataColumn<ProjectCard>[] = [
     {
       id: "number",
       header: "Номер",
       sortable: true,
       cell: (row) => <span className="font-medium">{row.number}</span>,
+    },
+    {
+      id: "image",
+      header: "Изображение",
+      className: "w-20 py-1.5",
+      cell: thumbnail,
     },
     {
       id: "title",
@@ -118,10 +129,13 @@ export function ProjectsTable({
       rows={projects}
       renderMobileCard={(row) => (
         <div className="flex flex-col items-start gap-3 text-sm">
-          <Link href={projectDetailHref(row.id, query)} className="min-h-12 w-full min-w-0 font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline">
-            <span className="block text-xs text-muted-foreground">Проект <CardNumber>{row.number}</CardNumber></span>
-            {row.title}
-          </Link>
+          <div className="flex w-full min-w-0 items-center gap-3">
+            {thumbnail(row)}
+            <Link href={projectDetailHref(row.id, query)} className="min-h-12 min-w-0 flex-1 font-medium underline-offset-2 [overflow-wrap:anywhere] hover:underline">
+              <span className="block text-xs text-muted-foreground">Проект <CardNumber>{row.number}</CardNumber></span>
+              {row.title}
+            </Link>
+          </div>
           <Badge variant="outline" className={cn("border-transparent", stageStyles[row.stage].badge)}>{stageLabels[row.stage]} · {daysOnStage(row.stageChangedAt)} дн.</Badge>
           {row.hasMaterialShortage && <Badge variant="destructive"><TriangleAlert />Нехватка материалов</Badge>}
           <dl className="flex w-full flex-col gap-2">
